@@ -4,6 +4,9 @@
 // page, « Tout sélectionner », « Valider sélection », « Tout valider »),
 // « 1 clic » par ligne, tri par « Confiance » ; total de l'en-tête ; badge
 // « Astuce courte » en tête de « À vérifier ».
+// 18/10 : colonne « Langue pour insertion (modifiable) » à la place de
+// « Alias candidat » (case de l'alias déplacée sous le jeu), langue envoyée
+// par le « 1 clic », le lot, le dialogue et les « Jeux à créer ».
 //
 // Possible en VM depuis que `SuggestionReviewDialog` vit dans
 // `ui/widgets/suggestion_review_dialog.dart` (l'écran n'importe plus
@@ -23,6 +26,7 @@ import 'package:http/testing.dart';
 import 'package:mgt_admin/data/local_storage.dart';
 import 'package:mgt_admin/data/store.dart';
 import 'package:mgt_admin/data/supabase_sync.dart';
+import 'package:mgt_admin/domain/models/category.dart';
 import 'package:mgt_admin/domain/models/content.dart';
 import 'package:mgt_admin/domain/models/game.dart';
 import 'package:mgt_admin/domain/models/suggestion.dart';
@@ -82,15 +86,58 @@ class _Sync extends SupabaseSync {
     maxUpdatedAt: null,
   );
 
+  /// 18/10 — éléments complets reçus par `suggestions/accept-batch`.
+  final List<Map<String, dynamic>> batchItems = <Map<String, dynamic>>[];
+
+  /// 18/10 — validations unitaires (`suggestions/accept` : « 1 clic »,
+  /// dialogue, « Jeux à créer ») : id → `video_language` reçu.
+  final Map<String, String?> acceptedLanguages = <String, String?>{};
+
+  /// 18/10 — alias écrits par `games/aliases/set` (alias candidats cochés).
+  final List<String> aliasesSet = <String>[];
+
+  @override
+  Future<void> acceptSuggestion({
+    required String suggestionId,
+    required String gameId,
+    required ContentCategory category,
+    required String titleAdmin,
+    bool isVideo = false,
+    DateTime? publishedAt,
+    String? videoLanguage,
+  }) async {
+    acceptedLanguages[suggestionId] = videoLanguage;
+    // Acceptée : le serveur ne la renvoie plus.
+    analyzed = analyzed.where((s) => s.id != suggestionId).toList();
+    gamesToCreate = gamesToCreate.where((s) => s.id != suggestionId).toList();
+  }
+
+  @override
+  Future<int> setGameAliases(
+    String gameId,
+    List<Map<String, String>> aliases,
+  ) async {
+    aliasesSet.addAll(
+      aliases.map((Map<String, String> a) => a['alias'] ?? ''),
+    );
+    return aliases.length;
+  }
+
   @override
   Future<Map<String, dynamic>> acceptSuggestionsBatch(
     List<Map<String, dynamic>> items,
   ) {
     final List<String> ids = items.map((m) => m['id'] as String).toList();
     batches.add(ids);
+    batchItems.addAll(items);
     pending = Completer<Map<String, dynamic>>();
     return pending!.future.then((Map<String, dynamic> r) {
-      analyzed = analyzed.where((s) => !ids.contains(s.id)).toList();
+      // 18/10 : seuls les ids de `ok` quittent le « serveur » (un id en
+      // `failed` y reste, comme après un échec partiel réel).
+      final Set<String> ok = <String>{
+        for (final Object? id in r['ok'] as List? ?? <Object?>[]) '$id',
+      };
+      analyzed = analyzed.where((s) => !ok.contains(s.id)).toList();
       return r;
     });
   }
@@ -138,6 +185,7 @@ Suggestion _analyzed(
   double confidence = 0.9,
   Map<String, Object?>? revue,
   bool needsGameCreation = false,
+  Map<String, Object?> ai = const <String, Object?>{},
 }) {
   _seq++;
   return Suggestion(
@@ -157,6 +205,7 @@ Suggestion _analyzed(
       'suggested_category': 'video',
       'revue_p5': ?revue,
       if (needsGameCreation) 'needs_game_creation': true,
+      ...ai,
     }),
   );
 }
@@ -237,6 +286,71 @@ Future<void> _tapVisible(WidgetTester tester, Finder button) async {
 
 const ValueKey<String> _kWait = ValueKey<String>('tableau_attente_2e_passe');
 const ValueKey<String> _kSure = ValueKey<String>('tableau_99_sur');
+
+/// 18/10 — en-tête de la colonne de la langue pour insertion.
+const String _colLangue = 'Langue pour insertion (modifiable)';
+
+/// Liste « Langue pour insertion » de la ligne [s].
+Finder _langueDe(Suggestion s) =>
+    find.byKey(ValueKey<String>('langue_insertion_${s.id}'));
+
+/// Valeur affichée par la liste de la ligne [s] ('' = « Aucune »).
+String? _langueAffichee(WidgetTester tester, Suggestion s) =>
+    tester.widget<DropdownButton<String>>(_langueDe(s)).value;
+
+/// Infobulle (origine) de la cellule de langue de la ligne [s].
+String _origineAffichee(WidgetTester tester, Suggestion s) => tester
+    .widget<Tooltip>(
+      find.ancestor(of: _langueDe(s), matching: find.byType(Tooltip)).first,
+    )
+    .message!;
+
+/// Ligne de tableau (Row des cellules, 7 colonnes ou plus) qui contient [f].
+Finder _ligne(Finder f) => find
+    .ancestor(
+      of: f,
+      matching: find.byWidgetPredicate(
+        (Widget w) => w is Row && w.children.length >= 7,
+      ),
+    )
+    .first;
+
+/// Ouvre la liste [liste] et choisit l'élément [libelle] (« Aucune »,
+/// « 🇯🇵 JA »…) ; l'élément du menu ouvert est le DERNIER trouvé.
+Future<void> _choisir(
+  WidgetTester tester,
+  Finder liste,
+  String libelle,
+) async {
+  await tester.ensureVisible(liste);
+  await tester.pump();
+  await tester.tap(liste);
+  await tester.pump();
+  await tester.pump(const Duration(seconds: 1));
+  await tester.tap(find.text(libelle).last);
+  await tester.pump();
+  await tester.pump(const Duration(seconds: 1));
+}
+
+/// Exécute [clic] avec le client HTTP neutre (les écritures qu'il lance en
+/// restent dans la zone) puis les laisse finir.
+Future<void> _cliquer(
+  WidgetTester tester,
+  Future<void> Function() clic,
+) async {
+  await http.runWithClient(() async {
+    await clic();
+    for (int i = 0; i < 20; i++) {
+      await tester.pump();
+    }
+  }, () => _neutralHttp);
+  await tester.runAsync(() async {
+    for (int i = 0; i < 30; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+  });
+  await tester.pump();
+}
 
 void main() {
   testWidgets('trois sections dans l\'ordre, total de l\'en-tête, « Attente '
@@ -739,6 +853,640 @@ void main() {
     expect(find.text('Créer'), findsNWidgets(50));
     expect(find.text(gtc(1)), findsWidgets);
     expect(suivante(), findsOneWidget);
+
+    await _unmount(tester);
+  });
+
+  testWidgets('18/10 (T18-A) : plus de colonne « Alias candidat » ; '
+      '« Langue pour insertion (modifiable) » à son rang dans les tableaux ; '
+      'la case de l\'alias reste (sous le jeu, ou sous le titre pour '
+      'insertion dans « À vérifier »), cochée par défaut, décochable, '
+      'appliquée au « 1 clic »', (
+    WidgetTester tester,
+  ) async {
+    Map<String, Object?> alias(String a) => <String, Object?>{
+      'alias_candidate': <String, Object?>{'alias': a, 'game': 'Jeu neutre'},
+    };
+    final Suggestion alpha = _analyzed(
+      'https://www.youtube.com/watch?v=AAAAAAAAAA1',
+      'Alpha',
+      confidence: 1.0,
+      ai: alias('JN Alpha'),
+    );
+    final Suggestion beta = _analyzed(
+      'https://www.youtube.com/watch?v=BBBBBBBBBB1',
+      'Beta',
+      ai: alias('JN Beta'),
+    );
+    final Suggestion verif = _analyzed(
+      'https://www.jeuxvideo.com/news/1.htm',
+      'Verif',
+      verdict: 'caution',
+      confidence: 0.5,
+      ai: alias('JN Web'),
+    );
+    final StoreController store = await _mount(tester, <Suggestion>[
+      alpha,
+      beta,
+      verif,
+    ]);
+    final _Sync sync = store.sync! as _Sync;
+    expect(store.sentinelleTrusted, hasLength(1));
+    expect(store.sentinelleAwaitingSecondPass, hasLength(1));
+    expect(store.sentinelleToVerify, hasLength(1));
+
+    // En-têtes : « Alias candidat » nulle part, la langue dans les trois
+    // tableaux (« 99% sûr », « Attente 2ème passe », « À vérifier »).
+    expect(find.text('Alias candidat'), findsNothing);
+    expect(find.text(_colLangue), findsNWidgets(3));
+    final Finder sure = find.byKey(_kSure);
+    final Finder wait = find.byKey(_kWait);
+    Finder inSure(Finder f) => find.descendant(of: sure, matching: f);
+    Finder inWait(Finder f) => find.descendant(of: wait, matching: f);
+    expect(inSure(find.text(_colLangue)), findsOneWidget);
+    expect(inWait(find.text(_colLangue)), findsOneWidget);
+    double x(Finder f) => tester.getTopLeft(f).dx;
+    // Au rang de l'ancienne colonne : après « Vues », avant « Actions »…
+    expect(
+      x(inSure(find.text('Vues'))) < x(inSure(find.text(_colLangue))),
+      isTrue,
+    );
+    expect(
+      x(inSure(find.text(_colLangue))) < x(inSure(find.text('Actions'))),
+      isTrue,
+    );
+    // … et, dans « À vérifier » (3e tableau), après « Confiance ».
+    final Finder langueVerif = find.text(_colLangue).last;
+    expect(x(find.text('Confiance').last) < x(langueVerif), isTrue);
+    expect(x(langueVerif) < x(find.text('Actions').last), isTrue);
+
+    // Case de l'alias : dans la colonne « Jeu IA (modifiable) ».
+    final Finder caseAlpha = find.text('🏷️ JN Alpha → Jeu neutre');
+    expect(inSure(caseAlpha), findsOneWidget);
+    expect(x(caseAlpha) > x(inSure(find.text('Jeu IA (modifiable)'))), isTrue);
+    expect(
+      x(caseAlpha) < x(inSure(find.text('Catégorie (modifiable)'))),
+      isTrue,
+    );
+    // « À vérifier » (pas de colonne de jeu) : sous le titre pour insertion.
+    final Finder caseWeb = find.text('🏷️ JN Web → Jeu neutre');
+    expect(caseWeb, findsOneWidget);
+    expect(
+      x(caseWeb) > x(find.text('Titre pour insertion (modifiable)').last),
+      isTrue,
+    );
+    expect(x(caseWeb) < x(find.text('Verdict IA')), isTrue);
+
+    // Cochée par défaut : vides = case de la page + case de la ligne.
+    Finder videsWait() =>
+        inWait(find.byIcon(Icons.check_box_outline_blank_rounded));
+    expect(videsWait(), findsNWidgets(2));
+    final Finder caseBeta = find.text('🏷️ JN Beta → Jeu neutre');
+    await tester.tap(caseBeta);
+    await tester.pump();
+    expect(videsWait(), findsNWidgets(3));
+    await tester.tap(caseBeta);
+    await tester.pump();
+    expect(videsWait(), findsNWidgets(2));
+    await tester.tap(caseBeta); // décochée pour le « 1 clic »
+    await tester.pump();
+    expect(videsWait(), findsNWidgets(3));
+
+    // « 1 clic » : l'alias coché (Alpha) est créé, le décoché (Beta) non.
+    await _cliquer(tester, () => tester.tap(inSure(find.text('1 clic'))));
+    await _cliquer(tester, () => tester.tap(inWait(find.text('1 clic'))));
+    expect(
+      sync.acceptedLanguages.keys,
+      containsAll(<String>[alpha.id, beta.id]),
+    );
+    expect(sync.aliasesSet, contains('JN Alpha'));
+    expect(sync.aliasesSet, isNot(contains('JN Beta')));
+
+    await _unmount(tester);
+  });
+
+  testWidgets('18/10 (T18-B) : langue pour insertion — proposition affichée '
+      'avec son origine ; un changement est envoyé par le « 1 clic » et par '
+      'le lot ; « Aucune » et un code hors des 12 n\'envoient pas de '
+      'video_language', (
+    WidgetTester tester,
+  ) async {
+    // « 99% sûr » (validés au « 1 clic »).
+    final Suggestion s1 = _analyzed(
+      'https://www.youtube.com/watch?v=SSSSSSSSSS1',
+      'Sure 1',
+      confidence: 1.0,
+      ai: const <String, Object?>{'detected_language': 'EN'},
+    );
+    final Suggestion s2 = _analyzed(
+      'https://www.youtube.com/watch?v=SSSSSSSSSS2',
+      'Sure 2',
+      confidence: 1.0,
+      ai: const <String, Object?>{
+        'detected_language': 'fr',
+        'language_source': 'gemma',
+      },
+    );
+    final Suggestion s3 = _analyzed(
+      'https://www.youtube.com/watch?v=SSSSSSSSSS3',
+      'Sure 3',
+      confidence: 1.0,
+      revue: const <String, Object?>{'etat': 'analyse', 'langue_averee': 'KO'},
+      ai: const <String, Object?>{'detected_language': 'EN'},
+    );
+    final Suggestion s4 = _analyzed(
+      'https://www.youtube.com/watch?v=SSSSSSSSSS4',
+      'Sure 4',
+      confidence: 1.0,
+      ai: const <String, Object?>{'detected_language': 'ESTONIAN'},
+    );
+    // « Attente 2ème passe » (validés en lot).
+    final Suggestion w1 = _analyzed(
+      'https://www.youtube.com/watch?v=WWWWWWWWWW1',
+      'Wait 1',
+      ai: const <String, Object?>{'detected_language': 'DE'},
+    );
+    final Suggestion w2 = _analyzed(
+      'https://www.youtube.com/watch?v=WWWWWWWWWW2',
+      'Wait 2',
+      ai: const <String, Object?>{'youtube_language': 'EN'},
+    );
+    final Suggestion w3 = _analyzed(
+      'https://www.youtube.com/watch?v=WWWWWWWWWW3',
+      'Wait 3',
+      ai: const <String, Object?>{'detected_language': 'ESTONIAN'},
+    );
+    final Suggestion w4 = _analyzed(
+      'https://www.youtube.com/watch?v=WWWWWWWWWW4',
+      'Wait 4',
+      ai: const <String, Object?>{'detected_language': 'RU'},
+    );
+    final StoreController store = await _mount(tester, <Suggestion>[
+      s1,
+      s2,
+      s3,
+      s4,
+      w1,
+      w2,
+      w3,
+      w4,
+    ]);
+    final _Sync sync = store.sync! as _Sync;
+    expect(store.sentinelleTrusted, hasLength(4));
+    expect(store.sentinelleAwaitingSecondPass, hasLength(4));
+
+    // Proposition affichée ('' = « Aucune ») et son origine.
+    expect(_langueAffichee(tester, s1), 'EN');
+    expect(
+      _origineAffichee(tester, s1),
+      startsWith('Proposée par Sentinelle.'),
+    );
+    expect(_langueAffichee(tester, s2), 'FR');
+    expect(
+      _origineAffichee(tester, s2),
+      startsWith('Proposée par Sentinelle (Gemma).'),
+    );
+    expect(_langueAffichee(tester, s3), 'KO');
+    expect(
+      _origineAffichee(tester, s3),
+      startsWith('Langue entendue (2e passe).'),
+    );
+    expect(_langueAffichee(tester, s4), '');
+    expect(_origineAffichee(tester, s4), startsWith('Aucune langue proposée.'));
+    expect(_langueAffichee(tester, w2), 'EN');
+
+    // Choix de l'admin dans la liste.
+    await _choisir(tester, _langueDe(s1), '🇯🇵 JA');
+    expect(_langueAffichee(tester, s1), 'JA');
+    expect(_origineAffichee(tester, s1), startsWith('Choisie à la main.'));
+    await _choisir(tester, _langueDe(s2), 'Aucune');
+    expect(_langueAffichee(tester, s2), '');
+    await _choisir(tester, _langueDe(w2), '🇰🇷 KO');
+    await _choisir(tester, _langueDe(w4), 'Aucune');
+    expect(_langueAffichee(tester, w2), 'KO');
+    expect(_langueAffichee(tester, w4), '');
+
+    // « 1 clic » de chaque ligne de « 99% sûr ».
+    Finder unClic(Suggestion s) => find.descendant(
+      of: find
+          .ancestor(
+            of: _langueDe(s),
+            matching: find.byWidgetPredicate(
+              (Widget w) => w is Row && w.children.length >= 7,
+            ),
+          )
+          .first,
+      matching: find.text('1 clic'),
+    );
+    for (final Suggestion s in <Suggestion>[s1, s2, s3, s4]) {
+      await _cliquer(tester, () async {
+        await tester.ensureVisible(unClic(s));
+        await tester.pump();
+        await tester.tap(unClic(s));
+      });
+    }
+    expect(sync.acceptedLanguages, <String, String?>{
+      s1.id: 'JA', // changée
+      s2.id: null, // « Aucune »
+      s3.id: 'KO', // 2e passe
+      s4.id: null, // hors des 12
+    });
+
+    // Lot : « Tout valider » de « Attente 2ème passe » (seul restant).
+    await http.runWithClient(() async {
+      await _tapVisible(tester, find.text('Tout valider'));
+      expect(find.text('Valider toutes les suggestions (4) ?'), findsOneWidget);
+      await tester.tap(find.text('Tout valider').last);
+      await tester.pump();
+      await tester.pump();
+    }, () => _neutralHttp);
+    expect(sync.batches.single.toSet(), <String>{w1.id, w2.id, w3.id, w4.id});
+    await _cliquer(tester, () async {
+      sync.pending!.complete(<String, dynamic>{
+        'ok': sync.batches.single,
+        'failed': <Object?>[],
+      });
+    });
+    final Map<String, Map<String, dynamic>> parId =
+        <String, Map<String, dynamic>>{
+          for (final Map<String, dynamic> m in sync.batchItems)
+            m['id'] as String: m,
+        };
+    expect(parId[w1.id]!['video_language'], 'DE'); // proposition
+    expect(parId[w2.id]!['video_language'], 'KO'); // changée
+    expect(parId[w3.id]!.containsKey('video_language'), isFalse); // hors 12
+    expect(parId[w4.id]!.containsKey('video_language'), isFalse); // Aucune
+
+    await _unmount(tester);
+  });
+
+  testWidgets('18/10 (T18-C) : « Ajouter manuellement » — le dialogue '
+      'reprend la langue AFFICHÉE de la ligne (choisie ou proposée), elle y '
+      'est modifiable et c\'est elle qui est envoyée ; « Aucune » (dans le '
+      'tableau ou dans le dialogue) et un code hors des 12 n\'envoient rien', (
+    WidgetTester tester,
+  ) async {
+    // Toutes en « À vérifier » : verdict « à vérifier », 50 %, page web.
+    Suggestion verif(int i, Map<String, Object?> ai) => _analyzed(
+      'https://www.jeuxvideo.com/news/$i.htm',
+      'Verif $i',
+      verdict: 'caution',
+      confidence: 0.5,
+      ai: ai,
+    );
+    const Map<String, Object?> en = <String, Object?>{
+      'detected_language': 'EN',
+    };
+    final Suggestion v1 = verif(1, en); // tableau → FR, dialogue → IT
+    final Suggestion v2 = verif(2, const <String, Object?>{
+      'detected_language': 'ESTONIAN',
+    });
+    final Suggestion v3 = verif(3, en); // non retouchée
+    final Suggestion v4 = verif(4, en); // « Aucune » dans le tableau
+    final Suggestion v5 = verif(5, en); // « Aucune » dans le dialogue
+    final StoreController store = await _mount(tester, <Suggestion>[
+      v1,
+      v2,
+      v3,
+      v4,
+      v5,
+    ]);
+    final _Sync sync = store.sync! as _Sync;
+    expect(store.sentinelleToVerify, hasLength(5));
+    const ValueKey<String> kDialogue = ValueKey<String>(
+      'dialogue_langue_insertion',
+    );
+    String? langueDuDialogue() =>
+        tester.state<FormFieldState<String>>(find.byKey(kDialogue)).value;
+    Future<void> ouvrir(Suggestion s) async {
+      await _tapVisible(
+        tester,
+        find.descendant(
+          of: _ligne(_langueDe(s)),
+          matching: find.byTooltip('Ajouter manuellement'),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Valider la suggestion'), findsOneWidget);
+    }
+
+    Future<void> valider() async {
+      await _cliquer(tester, () => tester.tap(find.text('Valider et ajouter')));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Valider la suggestion'), findsNothing);
+    }
+
+    // v1 : FR choisie dans le tableau, reprise par le dialogue, changée
+    // dans le dialogue (IT) → IT envoyée.
+    await _choisir(tester, _langueDe(v1), '🇫🇷 FR');
+    await ouvrir(v1);
+    expect(langueDuDialogue(), 'FR');
+    await _choisir(tester, find.byKey(kDialogue), '🇮🇹 IT — Italiano');
+    expect(langueDuDialogue(), 'IT');
+    await valider();
+
+    // v2 : code hors des 12 → « Aucune » dans le dialogue → rien envoyé.
+    await ouvrir(v2);
+    expect(langueDuDialogue(), '');
+    await valider();
+
+    // (a) v3 NON retouchée : le dialogue s'ouvre sur la proposition (EN)
+    // et l'envoie.
+    expect(_langueAffichee(tester, v3), 'EN');
+    await ouvrir(v3);
+    expect(langueDuDialogue(), 'EN');
+    await valider();
+
+    // (b) v4 mise sur « Aucune » dans le tableau : le dialogue s'ouvre sur
+    // « Aucune » et n'envoie rien.
+    await _choisir(tester, _langueDe(v4), 'Aucune');
+    expect(_langueAffichee(tester, v4), '');
+    await ouvrir(v4);
+    expect(langueDuDialogue(), '');
+    await valider();
+
+    // (c) v5 mise sur « Aucune » DANS le dialogue : rien envoyé.
+    await ouvrir(v5);
+    expect(langueDuDialogue(), 'EN');
+    await _choisir(tester, find.byKey(kDialogue), 'Aucune');
+    expect(langueDuDialogue(), '');
+    await valider();
+
+    expect(sync.acceptedLanguages, <String, String?>{
+      v1.id: 'IT',
+      v2.id: null,
+      v3.id: 'EN',
+      v4.id: null,
+      v5.id: null,
+    });
+
+    await _unmount(tester);
+  });
+
+  testWidgets('18/10 (T18-E) : le dialogue « Ajouter manuellement » défile '
+      'dans une fenêtre de 1 280 × 560 px (aucun débordement)', (
+    WidgetTester tester,
+  ) async {
+    final Suggestion v = _analyzed(
+      'https://www.jeuxvideo.com/news/1.htm',
+      'Verif 1',
+      verdict: 'caution',
+      confidence: 0.5,
+      ai: const <String, Object?>{'detected_language': 'EN'},
+    );
+    await _mount(tester, <Suggestion>[v], size: const Size(1280, 560));
+    expect(tester.takeException(), isNull);
+    await _tapVisible(tester, find.byTooltip('Ajouter manuellement'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Valider la suggestion'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('dialogue_langue_insertion')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    // Les boutons du dialogue restent à l'écran (ils ne défilent pas).
+    expect(tester.getCenter(find.text('Valider et ajouter')).dy < 560, isTrue);
+    await tester.tap(find.text('Annuler'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.text('Valider la suggestion'), findsNothing);
+
+    await _unmount(tester);
+  });
+
+  testWidgets('18/10 (T18-F) : « À vérifier » — la case d\'alias (sous le '
+      'titre pour insertion) décochée n\'écrit pas l\'alias à « Ajouter '
+      'manuellement » ; celle restée cochée (décochée puis recochée) '
+      'l\'écrit', (WidgetTester tester) async {
+    Suggestion verif(int i, String alias) => _analyzed(
+      'https://www.jeuxvideo.com/news/$i.htm',
+      'Verif $i',
+      verdict: 'caution',
+      confidence: 0.5,
+      ai: <String, Object?>{
+        'alias_candidate': <String, Object?>{
+          'alias': alias,
+          'game': 'Jeu neutre',
+        },
+      },
+    );
+    final Suggestion a1 = verif(1, 'JN Un');
+    final Suggestion a2 = verif(2, 'JN Deux');
+    final StoreController store = await _mount(tester, <Suggestion>[a1, a2]);
+    final _Sync sync = store.sync! as _Sync;
+    expect(store.sentinelleToVerify, hasLength(2));
+    Finder caseAlias(String alias) => find.text('🏷️ $alias → Jeu neutre');
+    bool cochee(String alias) => find
+        .descendant(
+          of: find
+              .ancestor(of: caseAlias(alias), matching: find.byType(InkWell))
+              .first,
+          matching: find.byIcon(Icons.check_box_rounded),
+        )
+        .evaluate()
+        .isNotEmpty;
+
+    // Cochées par défaut ; JN Un décochée, JN Deux décochée puis recochée.
+    expect(cochee('JN Un') && cochee('JN Deux'), isTrue);
+    await _tapVisible(tester, caseAlias('JN Un'));
+    await _tapVisible(tester, caseAlias('JN Deux'));
+    await _tapVisible(tester, caseAlias('JN Deux'));
+    expect(cochee('JN Un'), isFalse);
+    expect(cochee('JN Deux'), isTrue);
+
+    // Les deux validées par « Ajouter manuellement ».
+    for (final Suggestion s in <Suggestion>[a1, a2]) {
+      await _tapVisible(
+        tester,
+        find.descendant(
+          of: _ligne(_langueDe(s)),
+          matching: find.byTooltip('Ajouter manuellement'),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await _cliquer(tester, () => tester.tap(find.text('Valider et ajouter')));
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(sync.acceptedLanguages.keys, containsAll(<String>[a1.id, a2.id]));
+    expect(sync.aliasesSet, contains('JN Deux'));
+    expect(sync.aliasesSet, isNot(contains('JN Un')));
+
+    await _unmount(tester);
+  });
+
+  testWidgets('18/10 (T18-G) : lot en échec partiel — la ligne restaurée '
+      'garde sa langue choisie à la main (« Choisie à la main »), renvoyée '
+      'à la 2e tentative', (WidgetTester tester) async {
+    final Suggestion w1 = _analyzed(
+      'https://www.youtube.com/watch?v=WWWWWWWWWW1',
+      'Wait 1',
+      ai: const <String, Object?>{'detected_language': 'DE'},
+    );
+    final Suggestion w2 = _analyzed(
+      'https://www.youtube.com/watch?v=WWWWWWWWWW2',
+      'Wait 2',
+      ai: const <String, Object?>{'detected_language': 'EN'},
+    );
+    final StoreController store = await _mount(tester, <Suggestion>[w1, w2]);
+    final _Sync sync = store.sync! as _Sync;
+    expect(store.sentinelleAwaitingSecondPass, hasLength(2));
+    await _choisir(tester, _langueDe(w2), '🇯🇵 JA');
+    expect(_langueAffichee(tester, w2), 'JA');
+
+    Future<void> toutValider(int n) async {
+      await http.runWithClient(() async {
+        await _tapVisible(tester, find.text('Tout valider'));
+        expect(
+          find.text('Valider toutes les suggestions ($n) ?'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Tout valider').last);
+        await tester.pump();
+        await tester.pump();
+      }, () => _neutralHttp);
+    }
+
+    // 1re tentative : w1 validée, w2 en échec (restaurée par le store).
+    await toutValider(2);
+    expect(sync.batches.single.toSet(), <String>{w1.id, w2.id});
+    await _cliquer(tester, () async {
+      sync.pending!.complete(<String, dynamic>{
+        'ok': <String>[w1.id],
+        'failed': <Object?>[
+          <String, Object?>{'id': w2.id, 'error': 'panne neutre'},
+        ],
+      });
+    });
+    expect(find.textContaining('Validation en cours'), findsNothing);
+    expect(
+      store.sentinelleAwaitingSecondPass.map((Suggestion s) => s.id),
+      <String>[w2.id],
+    );
+    // La ligne restaurée garde la langue choisie.
+    expect(_langueAffichee(tester, w2), 'JA');
+    expect(_origineAffichee(tester, w2), startsWith('Choisie à la main.'));
+
+    // 2e tentative : la langue choisie est renvoyée.
+    sync.batchItems.clear();
+    await toutValider(1);
+    expect(sync.batches, hasLength(2));
+    expect(sync.batches.last, <String>[w2.id]);
+    expect(sync.batchItems.single['video_language'], 'JA');
+    await _cliquer(tester, () async {
+      sync.pending!.complete(<String, dynamic>{
+        'ok': <String>[w2.id],
+        'failed': <Object?>[],
+      });
+    });
+    expect(store.sentinelleAwaitingSecondPass, isEmpty);
+
+    await _unmount(tester);
+  });
+
+  testWidgets('18/10 (T18-D) : « Jeux à créer » — colonne « Langue pour '
+      'insertion (modifiable) » avant « Actions » ; « Créer », « Valider '
+      'sélection » et « Tout accepter » envoient la langue affichée '
+      '(proposée ou choisie ; « Aucune » = rien)', (WidgetTester tester) async {
+    Suggestion jeu(
+      int i, {
+      Map<String, Object?>? revue,
+      Map<String, Object?> ai = const <String, Object?>{},
+    }) => _analyzed(
+      'https://www.youtube.com/watch?v=GGGGGGGGGG$i',
+      'Gtc $i',
+      confidence: 1.0,
+      needsGameCreation: true,
+      revue: revue,
+      ai: ai,
+    );
+    // « Créer » : proposition (g1), « Aucune » choisie (g4).
+    final Suggestion g1 = jeu(1, ai: const <String, Object?>{
+      'detected_language': 'ko',
+    });
+    final Suggestion g4 = jeu(4, ai: const <String, Object?>{
+      'detected_language': 'EN',
+    });
+    // « Valider sélection » : IT choisie (g5), proposition (g6).
+    final Suggestion g5 = jeu(5, ai: const <String, Object?>{
+      'detected_language': 'DE',
+    });
+    final Suggestion g6 = jeu(6, ai: const <String, Object?>{
+      'detected_language': 'PT',
+    });
+    // « Tout accepter » : langue de la 2e passe (g2), aucune (g3).
+    final Suggestion g2 = jeu(
+      2,
+      revue: const <String, Object?>{'etat': 'analyse', 'langue_averee': 'JA'},
+      ai: const <String, Object?>{'detected_language': 'EN'},
+    );
+    final Suggestion g3 = jeu(3);
+    final StoreController store = await _mount(
+      tester,
+      const <Suggestion>[],
+      gamesToCreate: <Suggestion>[g1, g4, g5, g6, g2, g3],
+    );
+    final _Sync sync = store.sync! as _Sync;
+    expect(store.gamesToCreate, hasLength(6));
+
+    // En-tête (seul tableau affiché) : après « Vues », avant « Actions ».
+    expect(find.text(_colLangue), findsOneWidget);
+    double x(Finder f) => tester.getTopLeft(f).dx;
+    expect(x(find.text('Vues')) < x(find.text(_colLangue)), isTrue);
+    expect(x(find.text(_colLangue)) < x(find.text('Actions')), isTrue);
+    expect(_langueAffichee(tester, g1), 'KO');
+    expect(_langueAffichee(tester, g2), 'JA');
+    expect(_langueAffichee(tester, g3), '');
+
+    Finder dansLigne(Suggestion s, Finder f) =>
+        find.descendant(of: _ligne(_langueDe(s)), matching: f);
+    Future<void> creer(Suggestion s) => _cliquer(tester, () async {
+      await tester.ensureVisible(dansLigne(s, find.text('Créer')));
+      await tester.pump();
+      await tester.tap(dansLigne(s, find.text('Créer')));
+    });
+
+    // « Créer » : g1 (proposition), puis g4 mise sur « Aucune ».
+    await creer(g1);
+    await _choisir(tester, _langueDe(g4), 'Aucune');
+    expect(_langueAffichee(tester, g4), '');
+    expect(_origineAffichee(tester, g4), startsWith('Choisie à la main.'));
+    await creer(g4);
+    expect(sync.acceptedLanguages, <String, String?>{
+      g1.id: 'KO',
+      g4.id: null,
+    });
+
+    // « Valider sélection (2) » : g5 (IT choisie) et g6 (proposition).
+    await _choisir(tester, _langueDe(g5), '🇮🇹 IT');
+    for (final Suggestion s in <Suggestion>[g5, g6]) {
+      await _tapVisible(
+        tester,
+        dansLigne(s, find.byIcon(Icons.check_box_outline_blank_rounded)),
+      );
+    }
+    await _tapVisible(tester, find.text('Valider sélection (2)'));
+    expect(find.text('Valider 2 suggestion(s) ?'), findsOneWidget);
+    await _cliquer(tester, () => tester.tap(find.text('Valider la sélection')));
+    expect(sync.acceptedLanguages, <String, String?>{
+      g1.id: 'KO',
+      g4.id: null,
+      g5.id: 'IT',
+      g6.id: 'PT',
+    });
+
+    // « Tout accepter » : les deux restantes.
+    await _tapVisible(tester, find.text('Tout accepter'));
+    expect(find.text('Accepter toutes les suggestions (2) ?'), findsOneWidget);
+    await _cliquer(tester, () => tester.tap(find.text('Tout accepter').last));
+    expect(sync.acceptedLanguages, <String, String?>{
+      g1.id: 'KO',
+      g4.id: null,
+      g5.id: 'IT',
+      g6.id: 'PT',
+      g2.id: 'JA',
+      g3.id: null,
+    });
 
     await _unmount(tester);
   });

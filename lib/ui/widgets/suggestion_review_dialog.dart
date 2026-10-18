@@ -11,7 +11,9 @@ library;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/i18n/app_languages.dart';
 import '../../core/theme/colors.dart';
+import '../../domain/langue_insertion.dart';
 import '../../domain/models/category.dart';
 import '../../domain/models/game.dart';
 import '../../domain/models/suggestion.dart';
@@ -24,6 +26,7 @@ class SuggestionReviewDialog extends StatefulWidget {
     required this.suggestion,
     this.initialTitle,
     this.aliasCandidateChecked = false,
+    this.initialVideoLanguage,
   });
   final Suggestion suggestion;
 
@@ -39,10 +42,20 @@ class SuggestionReviewDialog extends StatefulWidget {
   /// est celui du candidat.
   final bool aliasCandidateChecked;
 
+  /// Langue pour insertion pré-sélectionnée (18/10) : celle de la ligne
+  /// Sentinelle (choix de l'admin, sinon proposition), ou la proposition de
+  /// l'analyse depuis le menu Suggestions. Un code hors des 12 ou null
+  /// donne « Aucune ». Modifiable dans le dialogue avant validation.
+  final String? initialVideoLanguage;
+
   @override
   State<SuggestionReviewDialog> createState() =>
       _SuggestionReviewDialogState();
 }
+
+/// Valeur de « Aucune » dans la liste « Langue pour insertion » (pas de
+/// langue envoyée : contenu sans langue).
+const String _kAucuneLangue = '';
 
 class _SuggestionReviewDialogState extends State<SuggestionReviewDialog> {
   String? _gameId;
@@ -50,9 +63,13 @@ class _SuggestionReviewDialogState extends State<SuggestionReviewDialog> {
   late final TextEditingController _title;
   late final TextEditingController _image;
 
+  /// Langue pour insertion choisie : un des 12 codes, ou [_kAucuneLangue].
+  late String _langue;
+
   @override
   void initState() {
     super.initState();
+    _langue = langueDes12(widget.initialVideoLanguage) ?? _kAucuneLangue;
     // Pré-remplissage intelligent du titre (par ordre de priorité) :
     // 0. Titre déjà édité par l'admin en amont ([initialTitle], colonne
     //    « Titre pour insertion » du tableau Sentinelle « À vérifier »).
@@ -114,6 +131,8 @@ class _SuggestionReviewDialogState extends State<SuggestionReviewDialog> {
       // D3.4 — l'alias candidat n'est créé QUE si la case de la ligne
       // Sentinelle était cochée (défaut) à l'ouverture du dialogue.
       aliasCandidateChecked: widget.aliasCandidateChecked,
+      // 18/10 — « Aucune » : pas de langue envoyée.
+      videoLanguage: _langue == _kAucuneLangue ? null : _langue,
     );
     Navigator.pop(context);
   }
@@ -229,6 +248,11 @@ class _SuggestionReviewDialogState extends State<SuggestionReviewDialog> {
     }
 
     return AlertDialog(
+      // 18/10 — défilant : avec le champ « Langue pour insertion », le
+      // contenu dépassait en bas d'une fenêtre d'environ 600 px de haut. Le
+      // contenu n'a aucun Flexible / Expanded vertical (seuls des Expanded
+      // dans des Row, de largeur bornée par le dialogue).
+      scrollable: true,
       title: const Text('Valider la suggestion'),
       content: SizedBox(
         width: 480,
@@ -311,6 +335,31 @@ class _SuggestionReviewDialogState extends State<SuggestionReviewDialog> {
                       ))
                   .toList(),
               onChanged: (v) => setState(() => _category = v ?? _category),
+            ),
+            const SizedBox(height: 12),
+            // 18/10 — langue enregistrée avec le contenu validé
+            // (contents.video_language) : « Aucune » ou l'un des 12 codes.
+            DropdownButtonFormField<String>(
+              key: const ValueKey<String>('dialogue_langue_insertion'),
+              initialValue: _langue,
+              decoration: const InputDecoration(
+                labelText: 'Langue pour insertion',
+                helperText: 'Langue enregistrée avec le contenu validé.',
+              ),
+              items: [
+                const DropdownMenuItem(
+                  value: _kAucuneLangue,
+                  child: Text('Aucune'),
+                ),
+                for (final AppLanguage langue in kSupportedLanguages)
+                  DropdownMenuItem(
+                    value: langue.code,
+                    child: Text(
+                      '${langue.flag} ${langue.code} — ${langue.label}',
+                    ),
+                  ),
+              ],
+              onChanged: (v) => setState(() => _langue = v ?? _kAucuneLangue),
             ),
             const SizedBox(height: 12),
             TextField(

@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart' as ul;
 
+import '../../core/i18n/app_languages.dart';
 import '../../core/theme/colors.dart';
+import '../../domain/langue_insertion.dart';
 import '../../domain/models/game.dart';
 import '../../domain/models/suggestion.dart';
 import '../../state/store_controller.dart';
@@ -166,8 +168,9 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
   /// D3.3 — Alias candidats DÉCOCHÉS par l'admin (key = suggestion ID).
   /// Un alias candidat est COCHÉ PAR DÉFAUT (créé à la validation) tant que
   /// l'admin ne l'a pas décoché — décoché = jamais créé (décision §70.7 :
-  /// zéro alias anarchique). Source de vérité remontée par les cellules
-  /// « Alias candidat » des boards (pattern editedTitles).
+  /// zéro alias anarchique). Source de vérité remontée par les cases
+  /// d'alias candidat des boards (sous le jeu depuis le 18/10 ; pattern
+  /// editedTitles).
   final Set<String> _aliasCandidateUnchecked = <String>{};
 
   /// Enregistre le choix de l'admin sur la case « Ajouter cet alias à la
@@ -188,6 +191,23 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
   bool _isAliasCandidateChecked(Suggestion s) =>
       s.aiRecommendation?.aliasCandidate != null &&
       !_aliasCandidateUnchecked.contains(s.id);
+
+  /// 18/10 — langues choisies par l'admin dans la colonne « Langue pour
+  /// insertion (modifiable) » (key = suggestion ID). Une clé PRÉSENTE = choix
+  /// de l'admin, la valeur null = « Aucune » (rien n'est envoyé) ; une clé
+  /// absente = la proposition de l'analyse
+  /// ([AiRecommendation.langueProposee]). Partagée par « 99% sûr »,
+  /// « Attente 2ème passe », « À vérifier » et « Jeux à créer » (ids
+  /// uniques).
+  final Map<String, String?> _languesChoisies = <String, String?>{};
+
+  /// Enregistre la langue choisie par l'admin ([code] null = « Aucune »).
+  /// setState : la valeur affichée de la liste dépend de cet état.
+  void _setLangueChoisie(String suggestionId, String? code) {
+    setState(() {
+      _languesChoisies[suggestionId] = code;
+    });
+  }
 
   /// Titres pour insertion modifiés par l'admin (section « Jeux à créer »).
   /// Key = ID de suggestion, value = titre saisi. Absent de la map = titre
@@ -414,6 +434,9 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
     // D3.3/D3.4 — ids des suggestions dont l'alias candidat est COCHÉ
     // (défaut) : l'alias sera créé en best-effort après validation.
     final aliasCandidateCheckedIds = <String>{};
+    // 18/10 — langue effective de chaque ligne (choix de l'admin, sinon
+    // proposition) : celle affichée dans « Langue pour insertion ».
+    final videoLanguages = <String, String?>{};
     for (final s in items) {
       final g = _editedGames[s.id];
       if (g != null && g.trim().isNotEmpty) gameOverrides[s.id] = g;
@@ -421,6 +444,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
       final t = _editedTitles[s.id];
       if (t != null && t.trim().isNotEmpty) titleOverrides[s.id] = t;
       if (_isAliasCandidateChecked(s)) aliasCandidateCheckedIds.add(s.id);
+      videoLanguages[s.id] = _langueEffective(s, _languesChoisies);
     }
 
     setState(() {
@@ -436,6 +460,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
         categoryOverrides: categoryOverrides,
         titleOverrides: titleOverrides,
         aliasCandidateCheckedIds: aliasCandidateCheckedIds,
+        videoLanguages: videoLanguages,
         onProgress: (done, total) {
           if (!mounted) return;
           setState(() {
@@ -463,6 +488,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
           _editedCategories.removeWhere((id, _) => !remaining.contains(id));
           _editedTitles.removeWhere((id, _) => !remaining.contains(id));
           _aliasCandidateUnchecked.removeWhere((id) => !remaining.contains(id));
+          _languesChoisies.removeWhere((id, _) => !remaining.contains(id));
         });
       }
     }
@@ -787,6 +813,8 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                 onTitleChanged: _setEditedTitle,
                 aliasUncheckedIds: _aliasCandidateUnchecked,
                 onAliasCandidateChanged: _setAliasCandidateChecked,
+                languesChoisies: _languesChoisies,
+                onLangueChanged: _setLangueChoisie,
               ),
             ),
 
@@ -853,6 +881,8 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                 onTitleChanged: _setEditedTitle,
                 aliasUncheckedIds: _aliasCandidateUnchecked,
                 onAliasCandidateChanged: _setAliasCandidateChecked,
+                languesChoisies: _languesChoisies,
+                onLangueChanged: _setLangueChoisie,
               ),
             ),
 
@@ -1001,6 +1031,8 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                 onToggle: _toggleVerifySelect,
                 aliasUncheckedIds: _aliasCandidateUnchecked,
                 onAliasCandidateChanged: _setAliasCandidateChecked,
+                languesChoisies: _languesChoisies,
+                onLangueChanged: _setLangueChoisie,
               ),
             ),
           const SizedBox(height: 32),
@@ -1084,6 +1116,15 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                                       ),
                                   },
                                   titleOverrides: _gtcEditedTitles,
+                                  // 18/10 — langue affichée de chaque ligne
+                                  // (choix de l'admin, sinon proposition).
+                                  videoLanguages: {
+                                    for (final s in selected)
+                                      s.id: _langueEffective(
+                                        s,
+                                        _languesChoisies,
+                                      ),
+                                  },
                                 );
                             setState(() {
                               _gtcSelected.clear();
@@ -1165,6 +1206,12 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                                   ),
                               },
                               titleOverrides: _gtcEditedTitles,
+                              // 18/10 — langue affichée de chaque ligne (choix
+                              // de l'admin, sinon proposition).
+                              videoLanguages: {
+                                for (final s in gamesToCreate)
+                                  s.id: _langueEffective(s, _languesChoisies),
+                              },
                             );
                         setState(() {
                           _gtcEditedGames.clear();
@@ -1223,6 +1270,8 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                 onGameNameChanged: _setGtcEditedGame,
                 editedTitles: _gtcEditedTitles,
                 onTitleChanged: _setGtcEditedTitle,
+                languesChoisies: _languesChoisies,
+                onLangueChanged: _setLangueChoisie,
               ),
             ),
         ],
@@ -1324,9 +1373,20 @@ class _TrustedTable extends StatefulWidget {
     required this.onTitleChanged,
     required this.aliasUncheckedIds,
     required this.onAliasCandidateChanged,
+    required this.languesChoisies,
+    required this.onLangueChanged,
   });
 
   final List<Suggestion> suggestions;
+
+  /// 18/10 — langues choisies par l'admin (source de vérité :
+  /// [_SentinelleScreenState._languesChoisies] ; clé présente = choix, null
+  /// = « Aucune »).
+  final Map<String, String?> languesChoisies;
+
+  /// 18/10 — remonte la langue choisie dans « Langue pour insertion »
+  /// (null = « Aucune »).
+  final void Function(String suggestionId, String? code) onLangueChanged;
 
   /// Sélection de la section (source de vérité : l'écran).
   final Set<String> selectedIds;
@@ -1414,8 +1474,9 @@ class _TrustedTableState extends State<_TrustedTable> {
     'Catégorie (modifiable)',
     _colConfidence,
     _colViews,
-    // D3.3 — insérée APRÈS « Vues » (index 7 avec la sélection).
-    'Alias candidat',
+    // 18/10 — à la place de « Alias candidat » (index 7 avec la sélection) :
+    // la case de l'alias est passée sous le jeu (« Jeu IA »).
+    _colLangue,
     'Actions',
   ];
   bool _sortAscending = true;
@@ -1880,7 +1941,7 @@ class _TrustedTableState extends State<_TrustedTable> {
             'Titre pour insertion (modifiable)',
             'Jeu IA (modifiable)',
             'Catégorie (modifiable)',
-            'Alias candidat',
+            _colLangue,
             'Actions',
           ],
           rows: pageItems.map((s) {
@@ -1940,7 +2001,26 @@ class _TrustedTableState extends State<_TrustedTable> {
               // est mémorisée dans [_SentinelleScreenState._editedGames] et
               // utilisée par « 1 clic » / « Valider sélection » / « Tout
               // valider » (voir [StoreController.acceptOneClick]).
-              _buildGameSelector(context, s, catalogGameNames),
+              // D3.3 (déplacé le 18/10, colonne « Alias candidat » retirée) :
+              // sous le jeu, la case « Ajouter cet alias à la base à la
+              // validation » (cochée par défaut) quand l'assistant borné a
+              // rattaché le contenu sous un nom nouveau.
+              ai.aliasCandidate == null
+                  ? _buildGameSelector(context, s, catalogGameNames)
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _buildGameSelector(context, s, catalogGameNames),
+                        const SizedBox(height: 4),
+                        _AliasCandidateCell(
+                          candidate: ai.aliasCandidate,
+                          checked: !widget.aliasUncheckedIds.contains(s.id),
+                          onChanged: (checked) =>
+                              widget.onAliasCandidateChanged(s.id, checked),
+                        ),
+                      ],
+                    ),
               // Catégorie : dropdown présélectionné intelligemment (YouTube →
               // video, page web → links, choix de l'admin prioritaire). Corrige
               // les erreurs de l'IA avant validation — la sélection est
@@ -1980,15 +2060,14 @@ class _TrustedTableState extends State<_TrustedTable> {
                   color: Theme.of(context).textTheme.bodySmall?.color,
                 ),
               ),
-              // D3.3 — étiquette + case « Ajouter cet alias à la base à la
-              // validation » (cochée par défaut) quand l'assistant borné a
-              // rattaché le contenu sous un nom nouveau.
-              _AliasCandidateCell(
-                candidate: ai.aliasCandidate,
-                checked: ai.aliasCandidate != null &&
-                    !widget.aliasUncheckedIds.contains(s.id),
-                onChanged: (checked) =>
-                    widget.onAliasCandidateChanged(s.id, checked),
+              // 18/10 — langue pour insertion (modifiable) : choix de
+              // l'admin, sinon proposition de l'analyse ; c'est elle qui est
+              // envoyée par « 1 clic » / « Valider sélection » / « Tout
+              // valider ».
+              _LangueInsertionCell(
+                suggestion: s,
+                languesChoisies: widget.languesChoisies,
+                onChanged: (code) => widget.onLangueChanged(s.id, code),
               ),
               // Nettoyage (12/10) : Wrap — « 1 clic » + lien + rejet
               // passent sur 2 lignes au lieu de déborder (55 à 126 px de
@@ -2010,6 +2089,11 @@ class _TrustedTableState extends State<_TrustedTable> {
                       // est cochée (défaut) au moment du clic.
                       aliasCandidateChecked: ai.aliasCandidate != null &&
                           !widget.aliasUncheckedIds.contains(s.id),
+                      // 18/10 — la langue affichée dans la ligne.
+                      videoLanguage: _langueEffective(
+                        s,
+                        widget.languesChoisies,
+                      ),
                     ),
                     icon: const Icon(Icons.bolt_rounded, size: 16),
                     label: const Text('1 clic'),
@@ -2059,11 +2143,22 @@ class _ToVerifyTable extends StatefulWidget {
     required this.onTitleChanged,
     required this.aliasUncheckedIds,
     required this.onAliasCandidateChanged,
+    required this.languesChoisies,
+    required this.onLangueChanged,
     this.selectedIds,
     this.onToggle,
   });
 
   final List<Suggestion> suggestions;
+
+  /// 18/10 — langues choisies par l'admin (source de vérité :
+  /// [_SentinelleScreenState._languesChoisies]) ; la langue affichée est
+  /// transmise au dialogue « Ajouter manuellement ».
+  final Map<String, String?> languesChoisies;
+
+  /// 18/10 — remonte la langue choisie dans « Langue pour insertion »
+  /// (null = « Aucune »).
+  final void Function(String suggestionId, String? code) onLangueChanged;
 
   /// Titres pour insertion modifiés par l'admin (key = suggestion ID).
   /// Source de vérité : [_SentinelleScreenState._toVerifyEditedTitles].
@@ -2245,6 +2340,43 @@ class _ToVerifyTableState extends State<_ToVerifyTable> {
     final isSelected = widget.selectedIds?.contains(s.id) ?? false;
     final hasCheckbox = widget.selectedIds != null && widget.onToggle != null;
     final titleController = _titleControllerFor(s, store);
+    final aliasCandidate = ai?.aliasCandidate;
+    // D3.3/D3.4 — état de la case de l'alias candidat (cochée par défaut),
+    // transmis au dialogue « Ajouter manuellement ».
+    final aliasChecked =
+        aliasCandidate != null && !widget.aliasUncheckedIds.contains(s.id);
+    // Titre pour insertion (éditable) : pré-rempli avec le titre calculé
+    // (titre YouTube IA sinon texte partagé nettoyé). La saisie est
+    // transmise au dialogue « Ajouter manuellement » comme titre initial —
+    // c'est le titre enregistré en base (title_admin) à la validation.
+    final Widget titleField = Tooltip(
+      message:
+          'Titre pour insertion : c\'est le titre qui sera enregistré '
+          'pour le contenu validé — modifiable avant validation. '
+          'Pré-rempli avec le titre YouTube ou le texte partagé nettoyé.',
+      showDuration: const Duration(seconds: 6),
+      child: SizedBox(
+        width: 220,
+        child: TextField(
+          controller: titleController,
+          // I-003 / R3 : chaque frappe est remontée au parent pour que la
+          // saisie survive à la purge des contrôleurs orphelins (I-002).
+          onChanged: (text) => widget.onTitleChanged(s.id, text),
+          minLines: 1,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            isDense: true,
+            border: OutlineInputBorder(),
+            contentPadding: EdgeInsets.symmetric(
+              horizontal: 8,
+              vertical: 6,
+            ),
+            hintText: 'Titre pour insertion',
+          ),
+          style: const TextStyle(fontSize: 12),
+        ),
+      ),
+    );
     return [
       if (hasCheckbox)
         InkWell(
@@ -2261,38 +2393,25 @@ class _ToVerifyTableState extends State<_ToVerifyTable> {
           ),
         ),
       _titleCell(context, s),
-      // Titre pour insertion (éditable) : pré-rempli avec le titre calculé
-      // (titre YouTube IA sinon texte partagé nettoyé). La saisie est
-      // transmise au dialogue « Ajouter manuellement » comme titre initial —
-      // c'est le titre enregistré en base (title_admin) à la validation.
-      Tooltip(
-        message:
-            'Titre pour insertion : c\'est le titre qui sera enregistré '
-            'pour le contenu validé — modifiable avant validation. '
-            'Pré-rempli avec le titre YouTube ou le texte partagé nettoyé.',
-        showDuration: const Duration(seconds: 6),
-        child: SizedBox(
-          width: 220,
-          child: TextField(
-            controller: titleController,
-            // I-003 / R3 : chaque frappe est remontée au parent pour que la
-            // saisie survive à la purge des contrôleurs orphelins (I-002).
-            onChanged: (text) => widget.onTitleChanged(s.id, text),
-            minLines: 1,
-            maxLines: 3,
-            decoration: const InputDecoration(
-              isDense: true,
-              border: OutlineInputBorder(),
-              contentPadding: EdgeInsets.symmetric(
-                horizontal: 8,
-                vertical: 6,
-              ),
-              hintText: 'Titre pour insertion',
+      // D3.3 (déplacé le 18/10, colonne « Alias candidat » retirée ; ce
+      // tableau n'a pas de colonne « Jeu IA ») : la case de l'alias candidat
+      // passe sous le titre pour insertion, seulement quand il existe.
+      aliasCandidate == null
+          ? titleField
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                titleField,
+                const SizedBox(height: 4),
+                _AliasCandidateCell(
+                  candidate: aliasCandidate,
+                  checked: aliasChecked,
+                  onChanged: (checked) =>
+                      widget.onAliasCandidateChanged(s.id, checked),
+                ),
+              ],
             ),
-            style: const TextStyle(fontSize: 12),
-          ),
-        ),
-      ),
       ai == null
           ? const Text('—')
           : (ai.revueP5?.isShortTip ?? false)
@@ -2343,14 +2462,12 @@ class _ToVerifyTableState extends State<_ToVerifyTable> {
           color: isReject ? AppColors.categoryVideo : AppColors.plusGold,
         ),
       ),
-      // D3.3 — étiquette + case « Ajouter cet alias à la base à la
-      // validation » (cochée par défaut) quand l'assistant borné a rattaché
-      // le contenu sous un nom nouveau.
-      _AliasCandidateCell(
-        candidate: ai?.aliasCandidate,
-        checked: ai?.aliasCandidate != null &&
-            !widget.aliasUncheckedIds.contains(s.id),
-        onChanged: (checked) => widget.onAliasCandidateChanged(s.id, checked),
+      // 18/10 — langue pour insertion (modifiable), transmise au dialogue
+      // « Ajouter manuellement » comme valeur initiale.
+      _LangueInsertionCell(
+        suggestion: s,
+        languesChoisies: widget.languesChoisies,
+        onChanged: (code) => widget.onLangueChanged(s.id, code),
       ),
       // Nettoyage (12/10) : Wrap — les boutons passent à la ligne au lieu
       // de déborder (jusqu'à 29 px de trop sous ~1 160 px de large).
@@ -2375,6 +2492,12 @@ class _ToVerifyTableState extends State<_ToVerifyTable> {
                 // coché (défaut) au moment de la validation.
                 aliasCandidateChecked: ai?.aliasCandidate != null &&
                     !widget.aliasUncheckedIds.contains(s.id),
+                // 18/10 — la langue affichée dans la ligne, modifiable dans
+                // le dialogue.
+                initialVideoLanguage: _langueEffective(
+                  s,
+                  widget.languesChoisies,
+                ),
               ),
             ),
           ),
@@ -2456,7 +2579,8 @@ class _ToVerifyTableState extends State<_ToVerifyTable> {
                   'Verdict IA',
                   'Raison',
                   'Confiance',
-                  'Alias candidat',
+                  // 18/10 — à la place de « Alias candidat ».
+                  _colLangue,
                   'Actions',
                 ]
               : const [
@@ -2465,7 +2589,7 @@ class _ToVerifyTableState extends State<_ToVerifyTable> {
                   'Verdict IA',
                   'Raison',
                   'Confiance',
-                  'Alias candidat',
+                  _colLangue,
                   'Actions',
                 ],
           rows: pageItems.map((s) => _buildRow(context, store, s)).toList(),
@@ -2516,14 +2640,17 @@ class _ToVerifyTableState extends State<_ToVerifyTable> {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// D3.3 — Cellule « Alias candidat » des boards Sentinelle : étiquette
+/// D3.3 — Case de l'alias candidat des boards Sentinelle : étiquette
 /// « 🏷️ Alias : ‹alias› → ‹jeu› » + case COCHÉE PAR DÉFAUT (« Ajouter cet
 /// alias à la base à la validation »). Décochée = l'alias ne sera JAMAIS
 /// créé (décision §70.7 : zéro alias anarchique). L'état est remonté au
 /// parent via [onChanged] (pattern editedTitles).
 ///
-/// Quand [candidate] est null (pas de rattachement assisté ou rattachement
-/// trivial), la cellule affiche « — » (comme les autres cellules vides).
+/// Depuis le 18/10, plus de colonne « Alias candidat » (la place sert à la
+/// langue pour insertion) : la case s'affiche SOUS le jeu de la cellule
+/// « Jeu IA (modifiable) » (« 99% sûr », « Attente 2ème passe ») ou sous le
+/// titre pour insertion (« À vérifier », sans colonne de jeu), seulement
+/// quand un candidat existe. Quand [candidate] est null, rien n'est affiché.
 class _AliasCandidateCell extends StatelessWidget {
   const _AliasCandidateCell({
     required this.candidate,
@@ -2532,7 +2659,7 @@ class _AliasCandidateCell extends StatelessWidget {
   });
 
   /// L'alias candidat lu depuis le jsonb ai_recommendation (null = rien à
-  /// afficher au-delà du tiret).
+  /// afficher).
   final AiAliasCandidate? candidate;
 
   /// État de la case (cochée par défaut tant que l'admin n'a pas décoché).
@@ -2544,9 +2671,7 @@ class _AliasCandidateCell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final candidate = this.candidate;
-    if (candidate == null) {
-      return const Text('—', style: TextStyle(fontSize: 12));
-    }
+    if (candidate == null) return const SizedBox.shrink();
     return Tooltip(
       message: 'L\'assistant a rattaché ce contenu à « ${candidate.game} » '
           'alors que le nom suggéré d\'origine était « ${candidate.alias} ».\n\n'
@@ -2593,6 +2718,111 @@ class _AliasCandidateCell extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 18/10 — en-tête de la colonne de la langue pour insertion (« 99% sûr »,
+/// « Attente 2ème passe », « À vérifier » : au rang de l'ancienne colonne
+/// « Alias candidat » ; « Jeux à créer » : avant « Actions »). Non triable.
+const String _colLangue = 'Langue pour insertion (modifiable)';
+
+/// Valeur de « Aucune » dans la liste de la langue (pas de langue envoyée).
+const String _kAucuneLangue = '';
+
+/// Langue effective d'une ligne, envoyée au serveur à la validation : le
+/// choix de l'admin s'il existe dans [choisies] (null = « Aucune »), sinon
+/// la proposition de l'analyse ([AiRecommendation.langueProposee]). Toujours
+/// l'un des 12 codes ou null ([langueInsertion]).
+String? _langueEffective(Suggestion s, Map<String, String?> choisies) =>
+    langueInsertion(
+      choisie: choisies.containsKey(s.id),
+      choix: choisies[s.id],
+      proposee: s.aiRecommendation?.langueProposee,
+    );
+
+/// Éléments de la liste de la langue, PARTAGÉS par toutes les lignes :
+/// « Aucune » puis les 12 codes avec leur drapeau.
+final List<DropdownMenuItem<String>> _langueItems = <DropdownMenuItem<String>>[
+  const DropdownMenuItem<String>(
+    value: _kAucuneLangue,
+    child: Text('Aucune', style: TextStyle(fontSize: 12)),
+  ),
+  for (final AppLanguage langue in kSupportedLanguages)
+    DropdownMenuItem<String>(
+      value: langue.code,
+      child: Text(
+        '${langue.flag} ${langue.code}',
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 12),
+      ),
+    ),
+];
+
+/// 18/10 — Cellule « Langue pour insertion (modifiable) » : petite liste
+/// déroulante (« Aucune » + les 12 codes), dans le style des cellules « Jeu
+/// IA » et « Catégorie ». Valeur affichée = choix de l'admin s'il existe,
+/// sinon la proposition de l'analyse ; c'est exactement la langue envoyée à
+/// la validation ([_langueEffective]). Infobulle : l'origine de la valeur.
+class _LangueInsertionCell extends StatelessWidget {
+  const _LangueInsertionCell({
+    required this.suggestion,
+    required this.languesChoisies,
+    required this.onChanged,
+  });
+
+  final Suggestion suggestion;
+
+  /// Langues choisies par l'admin (source de vérité : l'écran).
+  final Map<String, String?> languesChoisies;
+
+  /// Remonte le choix de l'admin (null = « Aucune »).
+  final ValueChanged<String?> onChanged;
+
+  /// Origine de la valeur affichée, en français (infobulle).
+  static String _origine(AiRecommendation? ai, {required bool choisie}) {
+    if (choisie) return 'Choisie à la main';
+    return switch (ai?.origineLangueProposee) {
+      AiRecommendation.origineDeuxiemePasse => 'Langue entendue (2e passe)',
+      AiRecommendation.origineGemma => 'Proposée par Sentinelle (Gemma)',
+      AiRecommendation.origineSentinelle => 'Proposée par Sentinelle',
+      _ => 'Aucune langue proposée',
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ai = suggestion.aiRecommendation;
+    final bool choisie = languesChoisies.containsKey(suggestion.id);
+    final String? langue = _langueEffective(suggestion, languesChoisies);
+    final muted = Theme.of(context).textTheme.bodySmall?.color;
+
+    return Tooltip(
+      message:
+          '${_origine(ai, choisie: choisie)}.\n'
+          'Langue enregistrée avec le contenu validé — modifiable avant '
+          'validation. « Aucune » : contenu sans langue.',
+      showDuration: const Duration(seconds: 6),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          key: ValueKey<String>('langue_insertion_${suggestion.id}'),
+          value: langue ?? _kAucuneLangue,
+          isExpanded: true,
+          isDense: true,
+          iconSize: 16,
+          borderRadius: BorderRadius.circular(8),
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: choisie ? FontWeight.w700 : FontWeight.w500,
+            color: choisie ? AppColors.neonCyan : muted,
+          ),
+          items: _langueItems,
+          onChanged: (code) {
+            if (code == null) return;
+            onChanged(code == _kAucuneLangue ? null : code);
+          },
         ),
       ),
     );
@@ -2791,11 +3021,24 @@ class _GamesToCreateTable extends StatefulWidget {
     required this.onGameNameChanged,
     required this.editedTitles,
     required this.onTitleChanged,
+    required this.languesChoisies,
+    required this.onLangueChanged,
   });
 
   final List<Suggestion> suggestions;
   final Set<String> selectedIds;
   final ValueChanged<String> onToggle;
+
+  /// 18/10 — langues choisies par l'admin (source de vérité :
+  /// [_SentinelleScreenState._languesChoisies]). Colonne « Langue pour
+  /// insertion (modifiable) » : « Créer », « Valider sélection » et « Tout
+  /// accepter » envoient la langue affichée (le choix s'il existe, sinon la
+  /// proposition de l'analyse).
+  final Map<String, String?> languesChoisies;
+
+  /// 18/10 — remonte la langue choisie dans « Langue pour insertion »
+  /// (null = « Aucune »).
+  final void Function(String suggestionId, String? code) onLangueChanged;
 
   /// Catégories modifiées par l'admin (key = suggestion ID, value =
   /// 'video' | 'guides' | 'links'). Source de vérité :
@@ -3022,6 +3265,9 @@ class _GamesToCreateTableState extends State<_GamesToCreateTable> {
             'Jeu suggéré (modifiable)',
             'Catégorie (modifiable)',
             'Vues',
+            // 18/10 — une ligne peut n'exister que dans ce tableau : la
+            // langue envoyée y est affichée et modifiable (pas de tri ici).
+            _colLangue,
             'Actions',
           ],
           rows: pageItems.map((s) {
@@ -3127,6 +3373,13 @@ class _GamesToCreateTableState extends State<_GamesToCreateTable> {
                   color: Theme.of(context).textTheme.bodySmall?.color,
                 ),
               ),
+              // 18/10 — langue pour insertion (modifiable), envoyée par
+              // « Créer », « Valider sélection » et « Tout accepter ».
+              _LangueInsertionCell(
+                suggestion: s,
+                languesChoisies: widget.languesChoisies,
+                onChanged: (code) => widget.onLangueChanged(s.id, code),
+              ),
               // Actions : Créer + Ajouter, Voir le lien, Supprimer.
               // Nettoyage (12/10) : Wrap — passent à la ligne au lieu de
               // déborder (37 à 83 px de trop sous ~1 320 px de large).
@@ -3142,6 +3395,11 @@ class _GamesToCreateTableState extends State<_GamesToCreateTable> {
                         widget.editedCategories[s.id],
                       ),
                       titleOverride: titleController.text,
+                      // 18/10 — langue effective (choix, sinon proposition).
+                      videoLanguage: _langueEffective(
+                        s,
+                        widget.languesChoisies,
+                      ),
                     ),
                     icon: const Icon(Icons.add_circle_rounded, size: 16),
                     label: const Text('Créer'),

@@ -10,6 +10,7 @@ import '../domain/game_alias_payload.dart';
 import '../domain/game_patch.dart';
 import '../domain/ids.dart';
 import '../domain/jwt_payload.dart';
+import '../domain/langue_insertion.dart';
 import '../domain/models/ban_category.dart';
 import '../domain/models/banned_user.dart';
 import '../domain/models/category.dart';
@@ -1394,6 +1395,10 @@ class StoreController extends ChangeNotifier {
   /// L'alias candidat est créé en best-effort APRÈS succès, uniquement si le
   /// jeu choisi dans le dialogue EST celui du candidat ; un échec produit
   /// une notice légère mais la validation reste faite.
+  ///
+  /// [videoLanguage] : langue pour insertion choisie dans le dialogue
+  /// (18/10) → `contents.video_language`. Repassée par [langueDes12] : un
+  /// code hors des 12 ou null n'est pas envoyé (contenu sans langue).
   Future<void> acceptSuggestion({
     required Suggestion suggestion,
     required String gameId,
@@ -1401,6 +1406,7 @@ class StoreController extends ChangeNotifier {
     required String titleAdmin,
     String? imageUrl,
     bool aliasCandidateChecked = false,
+    String? videoLanguage,
   }) async {
     // Marque la suggestion comme acceptée localement (optimiste).
     _suggestions = _suggestions
@@ -1433,6 +1439,7 @@ class StoreController extends ChangeNotifier {
         titleAdmin: titleAdmin,
         isVideo: category == ContentCategory.video,
         publishedAt: _dateForInsertion(suggestion),
+        videoLanguage: langueDes12(videoLanguage),
       );
       // Resync ciblé : la suggestion quitte « new » + le contenu créé
       // côté serveur apparaît dans le delta (updated_at bumpé par l'EF).
@@ -1547,12 +1554,17 @@ class StoreController extends ChangeNotifier {
   /// à la base à la validation » est cochée (défaut) sur la ligne. L'alias
   /// candidat est alors créé en best-effort APRÈS succès de l'acceptation ;
   /// un échec produit une notice légère mais la validation reste faite.
+  ///
+  /// [videoLanguage] : langue de la colonne « Langue pour insertion »
+  /// (18/10) → `contents.video_language`. Repassée par [langueDes12] : un
+  /// code hors des 12 ou null n'est pas envoyé.
   Future<void> acceptOneClick(
     Suggestion suggestion, {
     String? gameOverride,
     String? categoryOverride,
     String? titleOverride,
     bool aliasCandidateChecked = false,
+    String? videoLanguage,
   }) async {
     final ai = suggestion.aiRecommendation;
     if (ai == null) {
@@ -1646,6 +1658,7 @@ class StoreController extends ChangeNotifier {
             gameName: suggestedName),
         isVideo: category == ContentCategory.video,
         publishedAt: _dateForInsertion(suggestion),
+        videoLanguage: langueDes12(videoLanguage),
       );
       // Resync ciblé : la suggestion quitte « analyzed » + contenu créé +
       // nouveau jeu éventuel (addGame a déjà inséré l'UUID localement, la
@@ -1713,12 +1726,18 @@ class StoreController extends ChangeNotifier {
   /// l'alias est créé en best-effort APRÈS succès du lot (UNE requête
   /// list-all pour tout le lot) ; les échecs produisent une notice légère
   /// agrégée — les validations restent faites.
+  ///
+  /// [videoLanguages] : langue pour insertion de chaque ligne (key =
+  /// suggestion ID, 18/10) → `video_language` de l'élément. Repassée par
+  /// [langueDes12] : un id absent, une valeur null ou un code hors des 12
+  /// n'envoie pas de clé `video_language`.
   Future<int> acceptSentinelleBatch(
     List<Suggestion> items, {
     Map<String, String>? gameOverrides,
     Map<String, String>? categoryOverrides,
     Map<String, String>? titleOverrides,
     Set<String>? aliasCandidateCheckedIds,
+    Map<String, String?> videoLanguages = const {},
     void Function(int validated, int total)? onProgress,
   }) async {
     if (items.isEmpty) return 0;
@@ -1734,6 +1753,7 @@ class StoreController extends ChangeNotifier {
           titleOverride: titleOverrides?[s.id],
           aliasCandidateChecked:
               aliasCandidateCheckedIds?.contains(s.id) ?? false,
+          videoLanguage: videoLanguages[s.id],
         );
         done++;
         onProgress?.call(done, items.length);
@@ -1793,6 +1813,7 @@ class StoreController extends ChangeNotifier {
         'is_video': category == ContentCategory.video,
         if (_dateForInsertion(s) != null)
           'published_at': _dateForInsertion(s)!.toIso8601String(),
+        'video_language': ?langueDes12(videoLanguages[s.id]),
       });
       // D3.4 — mémorise le candidat SEULEMENT si la case est cochée.
       final candidate = ai.aliasCandidate;
@@ -2196,11 +2217,17 @@ class StoreController extends ChangeNotifier {
   /// [titleOverride] : titre pour insertion modifié par l'admin dans la
   /// colonne « Titre pour insertion ». S'il est fourni et non vide après
   /// trim, il devient le `title_admin` envoyé (sinon titre calculé).
+  ///
+  /// [videoLanguage] : langue pour insertion (18/10 ; colonne « Langue pour
+  /// insertion » du tableau : le choix de l'admin s'il existe, sinon la
+  /// proposition) → `contents.video_language`. Repassée par [langueDes12] :
+  /// un code hors des 12 ou null n'est pas envoyé.
   Future<void> acceptGameToCreate(
     Suggestion suggestion,
     String gameName, {
     String? categoryOverride,
     String? titleOverride,
+    String? videoLanguage,
   }) async {
     final trimmed = gameName.trim();
     if (trimmed.isEmpty) {
@@ -2267,6 +2294,7 @@ class StoreController extends ChangeNotifier {
             gameName: trimmed),
         isVideo: effectiveCategory == ContentCategory.video,
         publishedAt: _dateForInsertion(suggestion),
+        videoLanguage: langueDes12(videoLanguage),
       );
       // Resync ciblée : la suggestion quitte « Jeux à créer » + contenu
       // créé + jeu créé/confirmé.
@@ -2350,11 +2378,15 @@ class StoreController extends ChangeNotifier {
   /// (key = suggestion ID, 'video' | 'guides' | 'links').
   /// [titleOverrides] : titres pour insertion modifiés par l'admin (key =
   /// suggestion ID) — prioritaires sur le titre calculé.
+  /// [videoLanguages] : langue pour insertion de chaque ligne (key =
+  /// suggestion ID, 18/10), transmise à [acceptGameToCreate] ; un id absent
+  /// n'envoie pas de langue.
   Future<void> acceptAllGamesToCreate(
     List<Suggestion> items, {
     Map<String, String>? gameNameOverrides,
     Map<String, String>? categoryOverrides,
     Map<String, String>? titleOverrides,
+    Map<String, String?> videoLanguages = const {},
   }) async {
     for (final s in items) {
       final overrideName = gameNameOverrides?[s.id]?.trim();
@@ -2367,6 +2399,7 @@ class StoreController extends ChangeNotifier {
           gameName,
           categoryOverride: categoryOverrides?[s.id],
           titleOverride: titleOverrides?[s.id],
+          videoLanguage: videoLanguages[s.id],
         );
       }
     }

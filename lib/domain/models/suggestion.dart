@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../langue_insertion.dart';
 import 'suggestion_author.dart';
 
 /// Statut de modération d'une suggestion utilisateur.
@@ -203,6 +204,11 @@ class AiRevueP5 {
   final String? avantVerdict;
   final double? avantConfiance;
 
+  /// Clé `langue_averee` : langue ENTENDUE à la 2e passe (un des 12 codes,
+  /// écrite par le cœur). Texte non vide, brut ; prioritaire pour la langue
+  /// proposée à l'insertion ([AiRecommendation.langueProposee]).
+  final String? langueAveree;
+
   const AiRevueP5({
     this.etat,
     this.motif,
@@ -213,6 +219,7 @@ class AiRevueP5 {
     this.languesDisponibles = const <String>[],
     this.avantVerdict,
     this.avantConfiance,
+    this.langueAveree,
   });
 
   /// Lecture défensive de la clé `revue_p5` ; null si elle n'est pas un
@@ -235,6 +242,7 @@ class AiRevueP5 {
           : const <String>[],
       avantVerdict: avant is Map ? s(avant['verdict']) : null,
       avantConfiance: confiance is num ? confiance.toDouble() : null,
+      langueAveree: s(raw['langue_averee']),
     );
   }
 
@@ -255,6 +263,7 @@ class AiRevueP5 {
       'langues_disponibles': languesDisponibles,
     if (avantVerdict != null || avantConfiance != null)
       'avant': {'verdict': ?avantVerdict, 'confiance': ?avantConfiance},
+    'langue_averee': ?langueAveree,
   };
 }
 
@@ -298,6 +307,16 @@ class AiRecommendation {
   /// Depuis L6 (12/10), la langue ne décide plus de la section du panneau
   /// (fin des seuils 0,90 FR / EN et 0,95) : elle sert à `video_language`.
   final String? youtubeLanguage;
+
+  /// Clé `detected_language` BRUTE (18/10) : langue écrite par Sentinelle 2
+  /// (un des 12 codes, ou absente). Distincte de [youtubeLanguage] (qui la
+  /// lit en repli et sert au menu Scruteur) : elle passe AVANT
+  /// `youtube_language` dans [langueProposee].
+  final String? detectedLanguage;
+
+  /// Clé `language_source` BRUTE : 'gemma' quand Gemma a décidé la langue
+  /// (sinon les règles de Sentinelle 2). Sert à l'infobulle d'origine.
+  final String? languageSource;
 
   /// P5 (L6) — état de la 2e passe (clé `revue_p5`, écrite à partir de
   /// P10) ; null quand elle est absente ou illisible.
@@ -349,6 +368,8 @@ class AiRecommendation {
     this.needsGameCreation = false,
     this.gameUnverified = false,
     this.youtubeLanguage,
+    this.detectedLanguage,
+    this.languageSource,
     this.revueP5,
     this.aliasCandidate,
     this.targetGame,
@@ -358,6 +379,43 @@ class AiRecommendation {
     this.categoryVersion,
     this.channelName,
   });
+
+  /// Origines de [langueProposee] (infobulle du menu Sentinelle).
+  static const String origineDeuxiemePasse = 'deuxieme_passe';
+  static const String origineGemma = 'gemma';
+  static const String origineSentinelle = 'sentinelle';
+
+  /// Langue proposée pour l'insertion (menu Sentinelle, 18/10) : la
+  /// première valeur reconnue parmi la langue entendue à la 2e passe
+  /// (`revue_p5.langue_averee`), puis [detectedLanguage], puis
+  /// [youtubeLanguage]. Correspondance EXACTE avec les 12 codes
+  /// ([langueDes12]) : un code hors liste est ignoré au profit du suivant.
+  /// Code canonique (majuscules) ou null.
+  String? get langueProposee {
+    for (final String? code in <String?>[
+      revueP5?.langueAveree,
+      detectedLanguage,
+      youtubeLanguage,
+    ]) {
+      final String? langue = langueDes12(code);
+      if (langue != null) return langue;
+    }
+    return null;
+  }
+
+  /// Origine de [langueProposee] : [origineDeuxiemePasse], [origineGemma]
+  /// (elle vient de [detectedLanguage] et `language_source` vaut 'gemma'),
+  /// [origineSentinelle], ou null (aucune langue proposée).
+  String? get origineLangueProposee {
+    if (langueDes12(revueP5?.langueAveree) != null) {
+      return origineDeuxiemePasse;
+    }
+    if (langueDes12(detectedLanguage) != null) {
+      return languageSource == 'gemma' ? origineGemma : origineSentinelle;
+    }
+    if (langueDes12(youtubeLanguage) != null) return origineSentinelle;
+    return null;
+  }
 
   /// « 🔎 Vision cherchait : Raft · RU » (+ « · chaîne de confiance »), null
   /// si le jeu cherché est inconnu.
@@ -402,6 +460,10 @@ class AiRecommendation {
       // pour qu'un même champ serve à video_language.
       youtubeLanguage:
           (json['youtube_language'] as String?) ?? (json['detected_language'] as String?),
+      // 18/10 : clés brutes de Sentinelle 2, gardées à part (langue proposée
+      // pour l'insertion et son origine) ; [youtubeLanguage] est inchangé.
+      detectedLanguage: _rawString(json['detected_language']),
+      languageSource: _rawString(json['language_source']),
       revueP5: AiRevueP5.tryParse(json['revue_p5']),
       // D3.2 — alias candidat (rattachement assisté) : lu depuis la clé
       // `alias_candidate` du jsonb. Entrées vides → null (défensif).
@@ -426,6 +488,10 @@ class AiRecommendation {
     if (reason != null && reason.isNotEmpty) return reason;
     return json['reject_reason'] as String? ?? '';
   }
+
+  /// Valeur brute d'une clé texte ; null si elle est absente ou d'un autre
+  /// type (lecture tolérante).
+  static String? _rawString(Object? raw) => raw is String ? raw : null;
 
   /// Parse défensif de la clé `alias_candidate` du jsonb ai_recommendation :
   /// null si absente, mal formée, ou avec alias/game vides.
@@ -453,6 +519,10 @@ class AiRecommendation {
         if (needsGameCreation) 'needs_game_creation': true,
         if (gameUnverified) 'game_unverified': true,
         if (youtubeLanguage != null) 'youtube_language': youtubeLanguage,
+        // Relues telles quelles par fromJson (cache local) : `youtube_language`
+        // reste la première clé lue pour [youtubeLanguage].
+        'detected_language': ?detectedLanguage,
+        'language_source': ?languageSource,
         if (revueP5 != null) 'revue_p5': revueP5!.toJson(),
         if (aliasCandidate != null) 'alias_candidate': aliasCandidate!.toJson(),
         'target_game': ?targetGame,

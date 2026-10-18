@@ -8,7 +8,8 @@
 // pures) : ban optimiste puis retrait, 401 → onAuthError + sessionExpired,
 // 409 d'un ban automatique (la ligne reste), liste des bannis jamais mise en
 // cache en production (SEC-P4b3-01) et écritures de jeux croisées avec un
-// chargement des jeux inactifs (ARC-03).
+// chargement des jeux inactifs (ARC-03). 18/10 : langue pour insertion
+// (`video_language`) des validations Sentinelle, limitée aux 12 codes.
 //
 // Données neutres, aucun secret, aucun réseau.
 
@@ -208,6 +209,10 @@ class _FakeSync extends SupabaseSync {
   final List<String> accepted = <String>[];
   Object? acceptError;
 
+  /// 18/10 — `video_language` reçu à chaque validation (même ordre que
+  /// [accepted]).
+  final List<String?> acceptedLanguages = <String?>[];
+
   @override
   Future<void> acceptSuggestion({
     required String suggestionId,
@@ -219,8 +224,25 @@ class _FakeSync extends SupabaseSync {
     String? videoLanguage,
   }) async {
     accepted.add(suggestionId);
+    acceptedLanguages.add(videoLanguage);
     final Object? e = acceptError;
     if (e != null) throw e;
+  }
+
+  /// 18/10 — éléments reçus par `suggestions/accept-batch` (tous validés).
+  final List<Map<String, dynamic>> batchItems = <Map<String, dynamic>>[];
+
+  @override
+  Future<Map<String, dynamic>> acceptSuggestionsBatch(
+    List<Map<String, dynamic>> items,
+  ) async {
+    batchItems.addAll(items);
+    return <String, dynamic>{
+      'ok': <String>[
+        for (final Map<String, dynamic> m in items) m['id'] as String,
+      ],
+      'failed': <Object?>[],
+    };
   }
 
   @override
@@ -249,6 +271,7 @@ Suggestion _analyzed(
   Map<String, Object?>? revue,
   DateTime? startedAt,
   String source = Suggestion.sourceVision,
+  Map<String, Object?> ai = const <String, Object?>{},
 }) {
   _sugSeq++;
   return Suggestion(
@@ -264,6 +287,7 @@ Suggestion _analyzed(
       'confidence': confidence,
       'reason': 'neutre',
       'revue_p5': ?revue,
+      ...ai,
     }),
   );
 }
@@ -565,6 +589,155 @@ void main() {
             .toList();
         expect(news, hasLength(1));
         expect(news.single.status, SuggestionStatus.accepted);
+      });
+    });
+  });
+
+  group('Langue pour insertion (18/10)', () {
+    // Ligne rattachée au jeu du catalogue (« Jeu neutre ») : aucune
+    // création de jeu.
+    Suggestion ligne({String url = _ytUrl}) => _analyzed(
+      url,
+      confidence: 1.0,
+      ai: const <String, Object?>{
+        'suggested_game': 'Jeu neutre',
+        'suggested_category': 'video',
+        'detected_language': 'EN',
+      },
+    );
+
+    test('(T18-S1) « 1 clic » : code canonique envoyé ; code hors des 12 et '
+        'absence de langue → pas de video_language', () async {
+      await _run(() async {
+        final _FakeSync sync = _FakeSync()..serverGames = <Game>[_game()];
+        final StoreController c = await _production(sync);
+        expect(c.games, isNotEmpty);
+        await c.acceptOneClick(ligne(), videoLanguage: ' ja ');
+        await c.acceptOneClick(ligne(), videoLanguage: 'ESTONIAN');
+        await c.acceptOneClick(ligne(), videoLanguage: 'xx');
+        // Appelant existant (sans langue) : comportement d'avant.
+        await c.acceptOneClick(ligne());
+        await _settle();
+        expect(sync.accepted, hasLength(4));
+        expect(sync.acceptedLanguages, <String?>['JA', null, null, null]);
+        expect(c.lastActionError, isNull);
+      });
+    });
+
+    test('(T18-S2) lot : langue par élément ; null (« Aucune »), code hors '
+        'des 12 ou id absent → pas de clé video_language', () async {
+      await _run(() async {
+        final _FakeSync sync = _FakeSync()..serverGames = <Game>[_game()];
+        final StoreController c = await _production(sync);
+        final Suggestion a = ligne();
+        final Suggestion b = ligne();
+        final Suggestion x = ligne();
+        final Suggestion d = ligne();
+        final int validated = await c.acceptSentinelleBatch(
+          <Suggestion>[a, b, x, d],
+          videoLanguages: <String, String?>{
+            a.id: 'ko',
+            b.id: null,
+            x.id: 'ESTONIAN',
+          },
+        );
+        await _settle();
+        expect(validated, 4);
+        final Map<String, Map<String, dynamic>> parId =
+            <String, Map<String, dynamic>>{
+              for (final Map<String, dynamic> m in sync.batchItems)
+                m['id'] as String: m,
+            };
+        expect(parId[a.id]!['video_language'], 'KO');
+        for (final Suggestion s in <Suggestion>[b, x, d]) {
+          expect(parId[s.id]!.containsKey('video_language'), isFalse);
+        }
+        // Appelant existant (sans la map) : aucun élément n'a de langue.
+        sync.batchItems.clear();
+        await c.acceptSentinelleBatch(<Suggestion>[ligne()]);
+        await _settle();
+        expect(sync.batchItems, hasLength(1));
+        expect(sync.batchItems.single.containsKey('video_language'), isFalse);
+      });
+    });
+
+    test('(T18-S3) « Ajouter manuellement » et « Jeux à créer » (unitaire et '
+        'lot) : langue repassée par la liste des 12', () async {
+      await _run(() async {
+        final _FakeSync sync = _FakeSync()..serverGames = <Game>[_game()];
+        final StoreController c = await _production(sync);
+        await c.acceptSuggestion(
+          suggestion: ligne(),
+          gameId: _gameId,
+          category: ContentCategory.video,
+          titleAdmin: 'Titre neutre',
+          videoLanguage: 'zh',
+        );
+        await c.acceptSuggestion(
+          suggestion: ligne(),
+          gameId: _gameId,
+          category: ContentCategory.video,
+          titleAdmin: 'Titre neutre',
+          videoLanguage: 'ESTONIAN',
+        );
+        await c.acceptGameToCreate(ligne(), 'Jeu neutre', videoLanguage: 'ar');
+        await c.acceptGameToCreate(ligne(), 'Jeu neutre');
+        final Suggestion g1 = ligne();
+        final Suggestion g2 = ligne();
+        final Suggestion g3 = ligne();
+        await c.acceptAllGamesToCreate(
+          <Suggestion>[g1, g2, g3],
+          videoLanguages: <String, String?>{g1.id: 'HI', g2.id: null},
+        );
+        await _settle();
+        expect(sync.acceptedLanguages, <String?>[
+          'ZH',
+          null,
+          'AR',
+          null,
+          'HI',
+          null,
+          null,
+        ]);
+      });
+    });
+
+    test('(T18-S4) « Jeux à créer » : « ESTONIAN » et « fr-FR » jamais '
+        'envoyés, « ar » → AR, à l\'unité comme en lot ; id absent de la '
+        'map → pas de langue', () async {
+      await _run(() async {
+        final _FakeSync sync = _FakeSync()..serverGames = <Game>[_game()];
+        final StoreController c = await _production(sync);
+        for (final String code in <String>['ESTONIAN', 'fr-FR', ' ar ']) {
+          await c.acceptGameToCreate(
+            ligne(),
+            'Jeu neutre',
+            videoLanguage: code,
+          );
+        }
+        final Suggestion g1 = ligne();
+        final Suggestion g2 = ligne();
+        final Suggestion g3 = ligne();
+        final Suggestion g4 = ligne(); // absente de la map
+        await c.acceptAllGamesToCreate(
+          <Suggestion>[g1, g2, g3, g4],
+          videoLanguages: <String, String?>{
+            g1.id: 'ESTONIAN',
+            g2.id: 'fr-FR',
+            g3.id: ' ar ',
+          },
+        );
+        await _settle();
+        expect(sync.accepted, hasLength(7));
+        expect(sync.acceptedLanguages, <String?>[
+          null,
+          null,
+          'AR',
+          null,
+          null,
+          'AR',
+          null,
+        ]);
       });
     });
   });

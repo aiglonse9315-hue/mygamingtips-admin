@@ -470,7 +470,11 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
   void _showReview(BuildContext context, Suggestion suggestion) {
     showDialog<void>(
       context: context,
-      builder: (_) => SuggestionReviewDialog(suggestion: suggestion),
+      builder: (_) => SuggestionReviewDialog(
+        suggestion: suggestion,
+        // 18/10 — langue proposée par l'analyse, modifiable dans le dialogue.
+        initialVideoLanguage: suggestion.aiRecommendation?.langueProposee,
+      ),
     );
   }
 
