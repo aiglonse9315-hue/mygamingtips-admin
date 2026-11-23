@@ -212,6 +212,50 @@ class Store {
     browserLocalStorage.remove('$_kCursorPrefix$name');
   }
 
+  // ---------- Catégories (P10 L0c) ----------
+
+  /// Interrupteur « Catégorie MoD ouverte » : propre à ce navigateur, éteint
+  /// par défaut (seule la valeur 'true' l'allume ; allumé en B4b par le
+  /// propriétaire, conception P10 §5 bis.5).
+  static const String _kModOuvert = 'mgt_admin_categorie_mod_ouverte';
+
+  bool get categorieModOuverte {
+    try {
+      return browserLocalStorage[_kModOuvert] == 'true';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  set categorieModOuverte(bool ouvert) {
+    if (ouvert) {
+      browserLocalStorage[_kModOuvert] = 'true';
+    } else {
+      browserLocalStorage.remove(_kModOuvert);
+    }
+  }
+
+  /// Version des catégories des caches : '4' = video, guides, mods, links.
+  static const String _kCategoriesV = 'mgt_admin_categories_v';
+
+  /// Au premier démarrage d'un panneau à quatre catégories : oublie le
+  /// cache des contenus (un ancien panneau y a pu ranger un MoD en `links`)
+  /// et les curseurs [cursorNames] (synchros suivantes complètes : avis
+  /// relus avec `categorie_fine`). Rend true si les caches ont été oubliés.
+  bool invaliderCachesCategories(Iterable<String> cursorNames) {
+    try {
+      if (browserLocalStorage[_kCategoriesV] == '4') return false;
+      _oublierCacheContenus();
+      for (final String name in cursorNames) {
+        clearCursor(name);
+      }
+      browserLocalStorage[_kCategoriesV] = '4';
+      return true;
+    } catch (_) {
+      return false; // stockage indisponible : rien n'est relu de lui
+    }
+  }
+
   // ---------- Helpers ----------
   List<T> _loadList<T>(String key, T Function(Map<String, dynamic>) fromJson) {
     final String? raw = browserLocalStorage[key];

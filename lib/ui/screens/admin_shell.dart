@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../core/auth/auth_controller.dart';
 import '../../core/theme/colors.dart';
 import '../../domain/moderation_actions.dart' show ModerationFocus;
+import '../../domain/sync_totale_texte.dart';
 import '../../state/store_controller.dart';
 import '../widgets/admin_sidebar.dart';
 import '../widgets/admin_topbar.dart';
@@ -623,11 +624,13 @@ class _OfflineBadge extends StatelessWidget {
 }
 
 /// Badge « Sync totale » de la topbar (chantier C — migration 0063) :
-///  - 🟠 « Sync demandée à HH:MM — en attente de Vision » tant que la
-///    demande « chaude » (< 24 h) n'a reçu AUCUN acquittement ;
+///  - 🟠 « Sync demandée à HH:MM — pas encore accusée par Vision2 » tant
+///    que la demande « chaude » (< 24 h) n'a reçu AUCUN acquittement ; 🔴
+///    « jamais accusée — redemandez-la » au-delà de 24 h (P10 L5, choix
+///    1428, `domain/sync_totale_texte.dart`) ;
 ///  - 🟢 « Sync effectuée (machine-id, HH:MM) » dès le premier ack —
 ///    masqué ~1 h après ;
-///  - invisible sinon (aucune demande, ou demande expirée > 24 h).
+///  - invisible sinon (aucune demande).
 /// Tooltip : machine complète + rapport (compteurs) si disponible.
 ///
 /// Un [Timer] de 60 s force un rebuild léger (le masquage ~1 h / expiration
@@ -743,19 +746,14 @@ class _SyncTotalBadgeState extends State<_SyncTotalBadge> {
       );
     }
 
-    // 🟠 En attente : demande « chaude » (< 24 h) sans aucun ack.
-    if (DateTime.now().difference(req.createdAt) >
-        const Duration(hours: 24)) {
-      return const SizedBox.shrink();
-    }
-    final color = Colors.orange.shade700;
+    // 🟠 En attente : demande sans aucun ack (P10 L5, choix 1428 : texte
+    // clair, et une demande de plus de 24 h reste signalée).
+    final attente = syncTotaleEnAttente(status, DateTime.now());
+    if (attente == null) return const SizedBox.shrink();
+    final color =
+        attente.expiree ? Colors.red.shade700 : Colors.orange.shade700;
     return Tooltip(
-      message: 'Demande posée'
-          '${req.requestedBy != null ? ' par ${req.requestedBy}' : ''} '
-          'à ${_hhmm(req.createdAt)} — exécutée par Vision.exe au démarrage '
-          '/ au prochain cycle (ou via son bouton « 🔄 Sync »), puis '
-          'acquittée ici. Statut relu toutes les 60 s tant qu\'elle est '
-          'sans ack.',
+      message: attente.infobulle,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         decoration: BoxDecoration(
@@ -769,7 +767,8 @@ class _SyncTotalBadgeState extends State<_SyncTotalBadge> {
             Icon(Icons.hourglass_top_rounded, size: 14, color: color),
             const SizedBox(width: 6),
             Text(
-              'Sync demandée à ${_hhmm(req.createdAt)} — en attente de Vision',
+              attente.texte,
+              key: const Key('sync-totale-attente'),
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w700,

@@ -971,6 +971,9 @@ class _GameAliasesDialogState extends State<GameAliasesDialog> {
   /// sauvegarde).
   List<String> _aliases = <String>[];
 
+  /// P10 L5 (Z10-74) : alias lus à l'ouverture (référence de la fusion).
+  List<String> _charges = <String>[];
+
   final TextEditingController _addCtrl = TextEditingController();
 
   /// État de chargement des alias existants.
@@ -1018,7 +1021,8 @@ class _GameAliasesDialogState extends State<GameAliasesDialog> {
           await sync.fetchGameAliases(widget.game.id);
       if (!mounted) return;
       setState(() {
-        _aliases = [for (final a in existing) a.alias];
+        _aliases = [for (final a in existing) gameAliasDisplay(a)];
+        _charges = List<String>.of(_aliases);
         _loading = false;
       });
     } on AdminAuthException {
@@ -1136,8 +1140,42 @@ class _GameAliasesDialogState extends State<GameAliasesDialog> {
     // (identique à GameMatcher.normalize côté bots) — §137 :
     // [buildGameAliasPayload] ; un alias sans lettre (ancien alias en base,
     // ex. « 3 ») bloque la sauvegarde : RIEN n'est écrit.
-    final built = buildGameAliasPayload(_aliases);
+    // P10 L5 (Z10-74, choix 1427) : liste du serveur RELUE, moins les alias
+    // retirés ici, plus les ajoutés — un alias déjà envoyé se retire seul,
+    // ceux envoyés entre-temps par Vision2 restent. Relecture impossible :
+    // rien n'est écrit.
+    setState(() {
+      _saving = true;
+      _statusMessage = null;
+    });
+    final ({List<String> aliases, int gardes}) fusion;
+    try {
+      final List<GameAlias> serveur =
+          await sync.fetchGameAliases(widget.game.id);
+      fusion = fusionnerAlias(
+        charges: _charges,
+        courants: _aliases,
+        serveur: [for (final a in serveur) gameAliasDisplay(a)],
+      );
+    } on AdminAuthException {
+      if (!mounted) return;
+      Navigator.pop(context);
+      store.onAuthError?.call();
+      return;
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _statusMessage = 'Rien n\'a été enregistré : relecture des alias '
+            'impossible (${_errorMessage(e)}).';
+        _statusError = true;
+      });
+      return;
+    }
+    if (!mounted) return;
+    final built = buildGameAliasPayload(fusion.aliases);
     if (built.invalid.isNotEmpty) {
+      setState(() => _saving = false);
       setState(() {
         _statusMessage = 'Rien n\'a été enregistré : '
             '${quoteGameAliases(built.invalid)} refusé(s) — '
@@ -1148,10 +1186,6 @@ class _GameAliasesDialogState extends State<GameAliasesDialog> {
       return;
     }
     final List<Map<String, String>> payload = built.payload;
-    setState(() {
-      _saving = true;
-      _statusMessage = null;
-    });
     try {
       final int count = await sync.setGameAliases(widget.game.id, payload);
       if (!mounted) return;
@@ -1159,8 +1193,9 @@ class _GameAliasesDialogState extends State<GameAliasesDialog> {
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content:
-              Text('Alias enregistrés ($count) pour ${widget.game.name}.'),
+          content: Text('Alias enregistrés ($count) pour ${widget.game.name}.'
+              '${fusion.gardes > 0 ? ' ${fusion.gardes} alias envoyé(s) '
+                  'entre-temps gardé(s).' : ''}'),
           duration: const Duration(seconds: 4),
         ),
       );

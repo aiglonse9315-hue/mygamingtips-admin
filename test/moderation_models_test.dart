@@ -486,7 +486,8 @@ void main() {
             'name': 'Jeu A',
             'validated_total': 12,
             'video': 6,
-            'guides': 4,
+            'guides': 3,
+            'mods': 1,
             'links': 2,
             'distinct_urls': 12,
             'updated_at': '2026-09-28T10:00:00+00:00',
@@ -508,6 +509,10 @@ void main() {
       expect(p.games.first.updatedAt, DateTime.utc(2026, 9, 28, 10));
       expect(p.games.last.hasDuplicateUrls, isTrue);
       expect(p.games.last.video, 0);
+      // P10 L0c : clé `mods` lue (0110) ; absente (v97, 0095) → 0.
+      expect(p.games.first.guides, 3);
+      expect(p.games.first.mods, 1);
+      expect(p.games.last.mods, 0);
     });
 
     test('ReadyGamesPreview : games absent → null', () {

@@ -26,6 +26,11 @@ class Content {
   /// exclut ce contenu de toutes ses phases.
   final bool manualCheck;
 
+  /// P10 L0c : valeur de `category` reçue et inconnue de ce panneau
+  /// (affichée en [ContentCategory.links]) ; null sinon. Le contrôleur
+  /// refuse toute écriture de ce contenu (plus de réécriture en `links`).
+  final String? categorieInconnue;
+
   const Content({
     required this.id,
     required this.gameId,
@@ -42,16 +47,18 @@ class Content {
     this.checkedAt,
     this.manualDate = false,
     this.manualCheck = false,
+    this.categorieInconnue,
   });
 
   factory Content.fromJson(Map<String, dynamic> json) {
+    final Object? brute = json['category'];
+    final ContentCategory? connue =
+        ContentCategory.values.where((e) => e.name == brute).firstOrNull;
     return Content(
       id: json['id'] as String,
       gameId: json['gameId'] as String,
-      category: ContentCategory.values.firstWhere(
-        (e) => e.name == json['category'],
-        orElse: () => ContentCategory.links,
-      ),
+      category: connue ?? ContentCategory.links,
+      categorieInconnue: connue == null ? '${brute ?? ''}' : null,
       url: json['url'] as String,
       titleSource: json['titleSource'] as String?,
       titleAdmin: json['titleAdmin'] as String?,
@@ -76,7 +83,8 @@ class Content {
   Map<String, dynamic> toJson() => {
         'id': id,
         'gameId': gameId,
-        'category': category.name,
+        // Valeur inconnue gardée telle quelle (cache local relu par fromJson).
+        'category': categorieInconnue ?? category.name,
         'url': url,
         'titleSource': titleSource,
         'titleAdmin': titleAdmin,
@@ -106,7 +114,7 @@ class Content {
     bool? validated,
     bool? manualDate,
     bool? manualCheck,
-    String? videoLanguage,
+    ValueGetter<String?>? videoLanguage,
   }) {
     return Content(
       id: id,
@@ -124,9 +132,11 @@ class Content {
       checkedAt: checkedAt ?? this.checkedAt,
       validated: validated ?? this.validated,
       isVideo: category == ContentCategory.video ? true : (category == null ? isVideo : false),
-      videoLanguage: videoLanguage ?? this.videoLanguage,
+      // P10 L5 (Z9-100) : un null (« Aucune ») efface la langue.
+      videoLanguage: videoLanguage != null ? videoLanguage() : this.videoLanguage,
       manualDate: manualDate ?? this.manualDate,
       manualCheck: manualCheck ?? this.manualCheck,
+      categorieInconnue: categorieInconnue,
     );
   }
 

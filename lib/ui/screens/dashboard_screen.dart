@@ -58,6 +58,9 @@ class DashboardScreen extends StatelessWidget {
     final int guides = store.contents
         .where((c) => c.category == ContentCategory.guides && c.validated)
         .length;
+    final int mods = store.contents
+        .where((c) => c.category == ContentCategory.mods && c.validated)
+        .length;
     final int links = store.contents
         .where((c) => c.category == ContentCategory.links && c.validated)
         .length;
@@ -91,7 +94,8 @@ class DashboardScreen extends StatelessWidget {
                   value: '$contentsCount',
                   icon: Icons.collections_bookmark_rounded,
                   color: AppColors.neonCyan,
-                  subtitle: '$videos V • $guides G • $links L',
+                  // P10 L0c (D10) : Guide, Patch, MoD, Links.
+                  subtitle: '$videos G • $guides P • $mods M • $links L',
                 ),
               ),
               SizedBox(

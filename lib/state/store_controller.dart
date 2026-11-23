@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../data/store.dart';
 import '../data/supabase_sync.dart';
 import '../domain/analytics_calc.dart';
+import '../domain/categorie_preselection.dart';
 import '../domain/game_alias_payload.dart';
 import '../domain/game_patch.dart';
 import '../domain/ids.dart';
@@ -95,6 +96,8 @@ class StoreController extends ChangeNotifier {
     // éviter qu'elles reviennent en boucle après suppression. Seul le contenu
     // réel de Supabase sera affiché.
     if (sync != null) {
+      // P10 L0c : premier démarrage à quatre catégories → caches oubliés.
+      _store.invaliderCachesCategories(_cursorNames.values);
       _purgeDemoData();
     }
     _reload();
@@ -1076,15 +1079,55 @@ class StoreController extends ChangeNotifier {
           .toList()
         ..sort((a, b) => b.publishedAt.compareTo(a.publishedAt));
 
+  /// P10 L0c — interrupteur « Catégorie MoD ouverte » (propre au navigateur,
+  /// éteint par défaut ; allumé par le propriétaire en B4b).
+  bool get categorieModOuverte => _store.categorieModOuverte;
+
+  void setCategorieModOuverte(bool ouvert) {
+    _store.categorieModOuverte = ouvert;
+    notifyListeners();
+  }
+
+  /// P10 L0c — garde du contrôleur (relecture L0c-1) : `mods` part en
+  /// `guides` tant que MoD est fermé, sauf pour un contenu déjà MoD
+  /// ([actuelle]) ; l'interface ne le propose déjà pas.
+  ContentCategory _categorieEnvoyable(
+    ContentCategory c, {
+    ContentCategory? actuelle,
+  }) =>
+      c == ContentCategory.mods &&
+              !categorieModOuverte &&
+              actuelle != ContentCategory.mods
+          ? ContentCategory.guides
+          : c;
+
+  /// P10 L0c — refuse d'écrire un contenu dont la catégorie est inconnue de
+  /// ce panneau (avant : réécrite `links` sans bruit). Rend true si refusé.
+  bool _refuseCategorieInconnue(Content content) {
+    final String? brute = content.categorieInconnue;
+    if (brute == null) return false;
+    lastActionError = 'Contenu non modifié : catégorie « $brute » inconnue de '
+        'ce panneau (rechargez le panneau à jour).';
+    notifyListeners();
+    return true;
+  }
+
   /// Ajoute un contenu. Attend la confirmation serveur.
+  ///
+  /// [videoLanguage] (P10 L5, choix 1424) : langue choisie à l'ajout
+  /// manuel, ramenée aux 12 codes ; envoyée avec la provenance `admin` ;
+  /// sans langue, ni langue ni provenance (Check pourra la poser).
   Future<void> addContent({
     required String gameId,
     required ContentCategory category,
     required String url,
     String? titleAdmin,
     String? imageUrl,
+    String? videoLanguage,
   }) async {
+    category = _categorieEnvoyable(category);
     final bool isVideo = category == ContentCategory.video;
+    final String? langue = langueDes12(videoLanguage);
     final Content content = Content(
       id: 'c-${DateTime.now().millisecondsSinceEpoch}',
       gameId: gameId,
@@ -1097,13 +1140,15 @@ class StoreController extends ChangeNotifier {
       publishedAt: DateTime.now(),
       validated: true,
       isVideo: isVideo,
+      videoLanguage: langue,
     );
     _contents = [..._contents, content];
     _store.saveContents(_contents);
     notifyListeners();
     if (sync == null) return;
     try {
-      final created = await sync!.upsertContent(content);
+      final created =
+          await sync!.upsertContent(content, langueAdmin: langue != null);
       _contents = _contents
           .map((c) => c.id == content.id ? created : c)
           .toList();
@@ -1123,6 +1168,7 @@ class StoreController extends ChangeNotifier {
   }
 
   Future<void> updateContentTitle(Content content, String titleAdmin) async {
+    if (_refuseCategorieInconnue(content)) return;
     final Content previous = _contents.firstWhere(
       (c) => c.id == content.id,
       orElse: () => content,
@@ -1152,6 +1198,11 @@ class StoreController extends ChangeNotifier {
   }
 
   /// Met à jour un contenu (titre + URL). Attend la confirmation serveur.
+  ///
+  /// [videoLanguage] (P10 L5, choix 1424) : langue choisie, null =
+  /// « Aucune » (efface) ; comparée par [langueDes12] à celle de [content]
+  /// (reçu à l'ouverture du dialogue), la provenance `admin` ne part que si
+  /// elle change.
   Future<void> updateContent(
     Content content, {
     required String titleAdmin,
@@ -1161,20 +1212,28 @@ class StoreController extends ChangeNotifier {
     String? gameId,
     String? videoLanguage,
   }) async {
+    if (_refuseCategorieInconnue(content)) return;
     final Content previous = _contents.firstWhere(
       (c) => c.id == content.id,
       orElse: () => content,
     );
+    final String? langue = langueDes12(videoLanguage);
+    // Relecture L5 (CRIT-1) : comparée à la langue MONTRÉE par le dialogue
+    // ([content], objet d'ouverture), jamais au cache relu entre-temps — une
+    // langue posée par un bot pendant l'édition n'est pas effacée.
+    final bool langueChangee = langue != langueDes12(content.videoLanguage);
     _contents = _contents
         .map(
           (c) => c.id == content.id
               ? c.copyWith(
                   titleAdmin: () => titleAdmin.trim(),
                   url: () => url.trim(),
-                  category: category,
+                  category: category == null
+                      ? null
+                      : _categorieEnvoyable(category, actuelle: c.category),
                   publishedAt: publishedAt,
                   gameId: gameId,
-                  videoLanguage: videoLanguage,
+                  videoLanguage: langueChangee ? () => langue : null,
                 )
               : c,
         )
@@ -1184,7 +1243,7 @@ class StoreController extends ChangeNotifier {
     if (sync == null) return;
     final updated = _contents.firstWhere((c) => c.id == content.id);
     try {
-      await sync!.upsertContent(updated);
+      await sync!.upsertContent(updated, langueAdmin: langueChangee);
     } catch (e) {
       // Rollback.
       _contents = _contents
@@ -1209,6 +1268,7 @@ class StoreController extends ChangeNotifier {
     DateTime? publishedAt,
     DateTime? createdAt,
   }) async {
+    if (_refuseCategorieInconnue(content)) return;
     // Normalisation : showDatePicker renvoie minuit HEURE LOCALE ; stocké en
     // UTC, le jour peut décaler d'un jour à l'affichage. On force midi UTC,
     // le jour affiché reste alors celui choisi quel que soit le fuseau.
@@ -1408,6 +1468,7 @@ class StoreController extends ChangeNotifier {
     bool aliasCandidateChecked = false,
     String? videoLanguage,
   }) async {
+    category = _categorieEnvoyable(category);
     // Marque la suggestion comme acceptée localement (optimiste).
     _suggestions = _suggestions
         .map(
@@ -1432,6 +1493,7 @@ class StoreController extends ChangeNotifier {
       return;
     }
     try {
+      final String? langue = langueDes12(videoLanguage);
       await sync!.acceptSuggestion(
         suggestionId: suggestion.id,
         gameId: gameId,
@@ -1439,7 +1501,8 @@ class StoreController extends ChangeNotifier {
         titleAdmin: titleAdmin,
         isVideo: category == ContentCategory.video,
         publishedAt: _dateForInsertion(suggestion),
-        videoLanguage: langueDes12(videoLanguage),
+        videoLanguage: langue,
+        videoLanguageSource: _provenanceValidation(suggestion, langue),
       );
       // Resync ciblé : la suggestion quitte « new » + le contenu créé
       // côté serveur apparaît dans le delta (updated_at bumpé par l'EF).
@@ -1471,6 +1534,18 @@ class StoreController extends ChangeNotifier {
         }
       }
     } catch (e) {
+      // P10 L5 (choix 1426) : plus en attente → retirée, liste relue.
+      if (plusEnAttente(e)) {
+        _suggestions =
+            _suggestions.where((s) => s.id != suggestion.id).toList();
+        _store.saveSuggestions(_suggestions);
+        lastActionNotice = kTexteNonEnAttente;
+        await syncFromSupabase(
+          datasets: const {SyncDataset.suggestionsNew, SyncDataset.contents},
+        );
+        notifyListeners();
+        return;
+      }
       // Rollback : la suggestion redevient pending.
       _suggestions = _suggestions
           .map(
@@ -1486,7 +1561,8 @@ class StoreController extends ChangeNotifier {
         onAuthError?.call();
         return;
       }
-      lastActionError = 'Suggestion non validée (erreur serveur) : $e';
+      lastActionError =
+          texteEchecValidation('Suggestion non validée (erreur serveur)', e);
       notifyListeners();
     }
   }
@@ -1542,7 +1618,7 @@ class StoreController extends ChangeNotifier {
   /// pas), puis la suggestion lui est rattachée.
   ///
   /// [categoryOverride] : catégorie choisie par l'admin dans la colonne
-  /// « Catégorie » (section 99% sûr) — 'video', 'guides' ou 'links'. Si elle
+  /// « Catégorie » (section 99% sûr) — 'video', 'guides', 'mods' ou 'links'. Si elle
   /// est fournie et non vide, elle prime sur la catégorie suggérée par l'IA.
   ///
   /// [titleOverride] : titre pour insertion modifié par l'admin dans la
@@ -1573,14 +1649,9 @@ class StoreController extends ChangeNotifier {
       return;
     }
 
-    // Détermine la catégorie : le choix de l'admin (colonne « Catégorie »)
-    // prime sur la suggestion IA. [_categoryFromAi] mappe 'video'/'guides'/
-    // 'links' vers l'enum et conserve son fallback URL pour toute autre
-    // valeur.
-    final categoryChoice = categoryOverride?.trim();
-    final category = (categoryChoice != null && categoryChoice.isNotEmpty)
-        ? _categoryFromAi(categoryChoice, suggestion.url)
-        : _categoryFromAi(ai.suggestedCategory, suggestion.url);
+    // Catégorie : le choix de l'admin (colonne « Catégorie »), sinon la
+    // présélection unique (P10 L0c, [_categorieDInsertion]).
+    final category = _categorieDInsertion(suggestion, categoryOverride);
 
     // Détermine le jeu cible :
     // 0. Si l'admin a choisi un jeu dans la colonne « Jeu IA », c'est lui qui
@@ -1600,6 +1671,12 @@ class StoreController extends ChangeNotifier {
         // Recherche exacte (insensible à la casse).
         targetGame = _games.firstWhere((g) => g.name.toLowerCase() == lower);
       } catch (_) {
+        // P10 L13b2 (Z03-1, V3-10) : un jeu INACTIF du même nom est repris,
+        // jamais doublé (aucune contrainte d'unicité du nom en base), AVANT la
+        // recherche partielle (les Sorties créent des suites inactives).
+        targetGame = _jeuInactifNomme(suggestedName);
+      }
+      if (targetGame == null) {
         try {
           // Recherche partielle (contient).
           targetGame = _games.firstWhere(
@@ -1615,6 +1692,7 @@ class StoreController extends ChangeNotifier {
     }
 
     // Si toujours pas de jeu, on en crée un nouveau depuis la suggestion IA.
+    Game? cree;
     if (targetGame == null) {
       if (suggestedName == null || suggestedName.trim().isEmpty) {
         lastActionError =
@@ -1626,7 +1704,7 @@ class StoreController extends ChangeNotifier {
       await addGame(name: suggestedName.trim());
       // Récupère le jeu fraîchement créé (par son nom).
       try {
-        targetGame = _games.firstWhere(
+        targetGame = cree = _games.firstWhere(
           (g) => g.name.toLowerCase() == suggestedName.toLowerCase(),
         );
       } catch (_) {
@@ -1650,6 +1728,7 @@ class StoreController extends ChangeNotifier {
       return;
     }
     try {
+      final String? langue = langueDes12(videoLanguage);
       await sync!.acceptSuggestion(
         suggestionId: suggestion.id,
         gameId: targetGame.id,
@@ -1658,7 +1737,8 @@ class StoreController extends ChangeNotifier {
             gameName: suggestedName),
         isVideo: category == ContentCategory.video,
         publishedAt: _dateForInsertion(suggestion),
-        videoLanguage: langueDes12(videoLanguage),
+        videoLanguage: langue,
+        videoLanguageSource: _provenanceValidation(suggestion, langue),
       );
       // Resync ciblé : la suggestion quitte « analyzed » + contenu créé +
       // nouveau jeu éventuel (addGame a déjà inséré l'UUID localement, la
@@ -1687,6 +1767,16 @@ class StoreController extends ChangeNotifier {
         }
       }
     } catch (e) {
+      // P10 L5 (choix 1426) : plus en attente → reste retirée (tombstone
+      // gardé), liste relue.
+      if (plusEnAttente(e)) {
+        lastActionNotice = kTexteNonEnAttente + _avisJeuCree(cree);
+        await syncFromSupabase(
+          datasets: const {SyncDataset.sentinelleAnalyzed},
+        );
+        notifyListeners();
+        return;
+      }
       // Rollback : remet la suggestion dans Sentinelle + retire le tombstone.
       _pendingRemovalIds.remove(suggestion.id);
       _sentinelleSuggestions = [..._sentinelleSuggestions, suggestion];
@@ -1694,7 +1784,8 @@ class StoreController extends ChangeNotifier {
         onAuthError?.call();
         return;
       }
-      lastActionError = 'Implémentation échouée (erreur serveur) : $e';
+      lastActionError =
+          texteEchecValidation('Implémentation échouée (erreur serveur)', e);
       notifyListeners();
     }
   }
@@ -1740,6 +1831,16 @@ class StoreController extends ChangeNotifier {
     Map<String, String?> videoLanguages = const {},
     void Function(int validated, int total)? onProgress,
   }) async {
+    // P10 L5 (F4 de P5, choix 1425) : le lot ne prend que les recommandés,
+    // ni « jeu à créer » ni « jeu non vérifié » ; les autres restent.
+    final int laissees = items.where((s) => !validableEnLot(s)).length;
+    items = items.where(validableEnLot).toList();
+    if (laissees > 0) {
+      lastActionNotice = '$laissees suggestion(s) laissée(s) dans la liste '
+          '(non recommandée, jeu à créer ou jeu non vérifié) : à valider une '
+          'par une.';
+      notifyListeners();
+    }
     if (items.isEmpty) return 0;
 
     // Mode démo (pas de sync) : repli sur le chemin unitaire existant.
@@ -1770,10 +1871,7 @@ class StoreController extends ChangeNotifier {
     for (final s in items) {
       final ai = s.aiRecommendation;
       if (ai == null) continue; // pas d'analyse IA → ignoré (reste en liste)
-      final categoryChoice = categoryOverrides?[s.id]?.trim();
-      final category = (categoryChoice != null && categoryChoice.isNotEmpty)
-          ? _categoryFromAi(categoryChoice, s.url)
-          : _categoryFromAi(ai.suggestedCategory, s.url);
+      final category = _categorieDInsertion(s, categoryOverrides?[s.id]);
       final override = gameOverrides?[s.id]?.trim();
       final suggestedName = (override != null && override.isNotEmpty)
           ? override
@@ -1804,6 +1902,7 @@ class StoreController extends ChangeNotifier {
           continue; // création échouée → l'item reste en liste
         }
       }
+      final String? langue = langueDes12(videoLanguages[s.id]);
       payload.add({
         'id': s.id,
         'game_id': targetGame.id,
@@ -1813,7 +1912,9 @@ class StoreController extends ChangeNotifier {
         'is_video': category == ContentCategory.video,
         if (_dateForInsertion(s) != null)
           'published_at': _dateForInsertion(s)!.toIso8601String(),
-        'video_language': ?langueDes12(videoLanguages[s.id]),
+        'video_language': ?langue,
+        // P10 L5 (choix 1423) : provenance de la langue (ou absente).
+        'video_language_source': ?_provenanceValidation(s, langue),
       });
       // D3.4 — mémorise le candidat SEULEMENT si la case est cochée.
       final candidate = ai.aliasCandidate;
@@ -1839,6 +1940,7 @@ class StoreController extends ChangeNotifier {
 
     // ── Phase 3 : appels EF par chunks de 100 (plafond côté EF).
     var validated = 0;
+    var plusEnAttenteLot = 0;
     final validatedIds = <String>{};
     final failedIds = <String>[];
     String? firstError;
@@ -1855,6 +1957,21 @@ class StoreController extends ChangeNotifier {
         final ok = (res['ok'] as List? ?? []).cast<String>();
         validated += ok.length;
         validatedIds.addAll(ok);
+        // P10 L5 (choix 1426) : un `skipped` « déjà accepted » est une
+        // réussite ; les autres (plus en attente, introuvable) restent
+        // retirés, jamais remis en attente.
+        for (final Object? sk in res['skipped'] as List? ?? const []) {
+          if (sk is! Map) continue;
+          if (sk['reason'] == 'déjà accepted') {
+            validated++;
+            // Relecture L5 (CRIT-4) : comme `deja_acceptee` à l'unité, son
+            // alias candidat coché est créé.
+            final Object? sid = sk['id'];
+            if (sid is String) validatedIds.add(sid);
+          } else {
+            plusEnAttenteLot++;
+          }
+        }
         final failed = (res['failed'] as List? ?? []);
         for (final f in failed) {
           final fid = (f as Map)['id']?.toString();
@@ -1881,6 +1998,10 @@ class StoreController extends ChangeNotifier {
       lastActionError =
           'Validation en lot : ${failedIds.length} échec(s) — $firstError. '
           'Les lignes concernées ont été restaurées (réessayez).';
+    }
+    if (plusEnAttenteLot > 0) {
+      lastActionNotice = '$plusEnAttenteLot suggestion(s) n’étaient plus en '
+          'attente (traitées ailleurs) : retirées de la liste, liste relue.';
     }
     // Resync ciblée : les suggestions validées quittent « analyzed », les
     // contenus créés apparaissent dans le delta contents, les jeux créés en
@@ -1967,19 +2088,30 @@ class StoreController extends ChangeNotifier {
         isVideo: false,
         publishedAt: ai?.youtubePublishedAt, // date du site si trouvée
         videoLanguage: videoLanguage,
+        // P10 L5 (choix 1423) : langue détectée par le Scruteur, jamais
+        // choisie dans son tableau → `analyse` dès qu'une langue part.
+        videoLanguageSource:
+            langueDes12(videoLanguage) == null ? null : kProvenanceAnalyse,
       );
       // Resync ciblée : la suggestion quitte « scruteur » + contenu créé.
       await syncFromSupabase(
         datasets: const {SyncDataset.scruteur, SyncDataset.contents},
       );
     } catch (e) {
+      if (plusEnAttente(e)) {
+        lastActionNotice = kTexteNonEnAttente;
+        await syncFromSupabase(datasets: const {SyncDataset.scruteur});
+        notifyListeners();
+        return;
+      }
       _pendingRemovalIds.remove(suggestion.id);
       _scruteurSuggestions = [..._scruteurSuggestions, suggestion];
       if (_isAuthError(e)) {
         onAuthError?.call();
         return;
       }
-      lastActionError = 'Implémentation échouée (erreur serveur) : $e';
+      lastActionError =
+          texteEchecValidation('Implémentation échouée (erreur serveur)', e);
       notifyListeners();
     }
   }
@@ -2210,7 +2342,7 @@ class StoreController extends ChangeNotifier {
   /// avec le suggestedGame de l'IA).
   ///
   /// [categoryOverride] : catégorie explicitement choisie par l'admin dans le
-  /// tableau « Jeux à créer » ('video' | 'guides' | 'links'). Prioritaire sur
+  /// tableau « Jeux à créer » ('video' | 'guides' | 'mods' | 'links'). Prioritaire sur
   /// la proposition de l'IA — la catégorie affichée dans le dropdown est
   /// exactement celle qui sera insérée.
   ///
@@ -2258,13 +2390,16 @@ class StoreController extends ChangeNotifier {
         break;
       }
     }
+    // P10 L13b2 (Z03-1, V3-10) : un jeu INACTIF du même nom est repris.
+    targetGame ??= _jeuInactifNomme(trimmed);
 
     // 2. Sinon, crée le jeu (addGame crée + resync l'UUID réel), puis
     // retrouve le jeu fraîchement créé.
+    Game? cree;
     if (targetGame == null) {
       await addGame(name: trimmed);
       try {
-        targetGame = _games.firstWhere(
+        targetGame = cree = _games.firstWhere(
           (g) => g.name.toLowerCase() == trimmed.toLowerCase(),
         );
       } catch (_) {
@@ -2278,14 +2413,12 @@ class StoreController extends ChangeNotifier {
 
     // 3. Catégorie effective : choix de l'admin (dropdown) prioritaire sur
     // la proposition de l'IA.
-    final ai = suggestion.aiRecommendation;
-    final effectiveCategory = _categoryFromAi(
-      categoryOverride ?? ai?.suggestedCategory,
-      suggestion.url,
-    );
+    final effectiveCategory =
+        _categorieDInsertion(suggestion, categoryOverride);
 
     // 4. Accepte la suggestion (crée le contenu + marque accepted).
     try {
+      final String? langue = langueDes12(videoLanguage);
       await sync!.acceptSuggestion(
         suggestionId: suggestion.id,
         gameId: targetGame.id,
@@ -2294,7 +2427,8 @@ class StoreController extends ChangeNotifier {
             gameName: trimmed),
         isVideo: effectiveCategory == ContentCategory.video,
         publishedAt: _dateForInsertion(suggestion),
-        videoLanguage: langueDes12(videoLanguage),
+        videoLanguage: langue,
+        videoLanguageSource: _provenanceValidation(suggestion, langue),
       );
       // Resync ciblée : la suggestion quitte « Jeux à créer » + contenu
       // créé + jeu créé/confirmé.
@@ -2306,13 +2440,19 @@ class StoreController extends ChangeNotifier {
         },
       );
     } catch (e) {
+      if (plusEnAttente(e)) {
+        lastActionNotice = kTexteNonEnAttente + _avisJeuCree(cree);
+        await syncFromSupabase(datasets: const {SyncDataset.gamesToCreate});
+        notifyListeners();
+        return;
+      }
       _pendingRemovalIds.remove(suggestion.id);
       _gamesToCreate = [..._gamesToCreate, suggestion];
       if (_isAuthError(e)) {
         onAuthError?.call();
         return;
       }
-      lastActionError = 'Création du contenu échouée : $e';
+      lastActionError = texteEchecValidation('Création du contenu échouée', e);
       notifyListeners();
     }
   }
@@ -2375,7 +2515,7 @@ class StoreController extends ChangeNotifier {
   /// [gameNameOverrides] : noms de jeux modifiés par l'admin dans le tableau
   /// (key = suggestion ID). Prioritaires sur le `suggestedGame` de l'IA.
   /// [categoryOverrides] : catégories choisies par l'admin dans le tableau
-  /// (key = suggestion ID, 'video' | 'guides' | 'links').
+  /// (key = suggestion ID, 'video' | 'guides' | 'mods' | 'links').
   /// [titleOverrides] : titres pour insertion modifiés par l'admin (key =
   /// suggestion ID) — prioritaires sur le titre calculé.
   /// [videoLanguages] : langue pour insertion de chaque ligne (key =
@@ -2405,24 +2545,65 @@ class StoreController extends ChangeNotifier {
     }
   }
 
-  /// Catégorie déduite depuis la suggestion IA ou l'URL.
-  static ContentCategory _categoryFromAi(String? suggested, String url) {
-    switch (suggested?.toLowerCase()) {
-      case 'video':
-        return ContentCategory.video;
-      case 'guides':
-      case 'guide':
-        return ContentCategory.guides;
-      case 'links':
-      case 'link':
-        return ContentCategory.links;
-      default:
-        if (url.contains('youtube') || url.contains('youtu.be')) {
-          return ContentCategory.video;
-        }
-        return ContentCategory.links;
+  /// P10 L0c — catégorie d'insertion d'une suggestion : le choix de l'admin
+  /// s'il est connu (`mods` → `guides` tant que MoD est fermé), sinon la
+  /// présélection unique, celle que montrent les tableaux et le dialogue.
+  ContentCategory _categorieDInsertion(Suggestion s, String? choix) =>
+      categorieChoisie(choix, modOuvert: categorieModOuverte) ??
+      preselectionCategorie(
+        s.aiRecommendation,
+        estVideo: isVideoPlatformUrl(s.url),
+        modOuvert: categorieModOuverte,
+      ).categorie;
+
+  /// P10 L5 (choix 1423) — provenance de la langue [langue] envoyée à la
+  /// validation de [s] (une seule règle pour tous les chemins).
+  static String? _provenanceValidation(Suggestion s, String? langue) =>
+      provenanceDeLaLangue(
+        envoyee: langue,
+        proposee: s.aiRecommendation?.langueProposee,
+        provenanceProposee: s.aiRecommendation?.provenanceLangueProposee,
+      );
+
+  /// P10 L5 (choix 1394 et 1426) — validation refusée parce que la
+  /// suggestion n'est plus en attente (409 `suggestion_non_en_attente`) ou
+  /// n'existe plus (404) : la ligne est retirée, jamais remise en attente.
+  static bool plusEnAttente(Object e) =>
+      e is AdminApiException &&
+      (e.isNotFound ||
+          (e.isConflict && e.body['code'] == 'suggestion_non_en_attente'));
+
+  static const String kTexteNonEnAttente =
+      'Cette suggestion n’était plus en attente (traitée ailleurs) : retirée '
+      'de la liste, liste relue.';
+
+  /// P10 L13b2 (Z03-1, V3-10) : jeu INACTIF déjà chargé dont le nom est
+  /// [nom] (sans la casse) ; null sinon (inactifs non chargés : création
+  /// comme avant).
+  Game? _jeuInactifNomme(String nom) {
+    final String n = nom.trim().toLowerCase();
+    for (final Game g in _inactiveGames) {
+      if (g.name.toLowerCase() == n) return g;
     }
+    return null;
   }
+
+  /// P10 L13b2 (Z03-1) : quand `suggestions/accept` refuse (plus en attente,
+  /// 404), le jeu [cree] par CETTE validation est NOMMÉ dans l'avis, jamais
+  /// effacé (NON-DESTRUCTION : trouvé par son nom, il peut porter le contenu
+  /// d'une autre validation, et `deleteGame` efface aussi les contenus).
+  /// Vide sans jeu créé.
+  static String _avisJeuCree(Game? cree) => cree == null
+      ? ''
+      : ' Le jeu « ${cree.name} » a été créé pour cette validation : s’il est '
+          'resté vide, retirez-le au panneau.';
+
+  /// Texte d'un échec de validation : un 409 garde son propre texte (celui
+  /// du serveur), sinon « [prefixe] : erreur ».
+  static String texteEchecValidation(String prefixe, Object e) =>
+      e is AdminApiException && e.isConflict
+          ? 'Suggestion non validée : ${e.message}'
+          : '$prefixe : $e';
 
   /// Nettoie le texte partagé pour en faire un titre propre.
   static String _cleanTitle(Suggestion s) {
@@ -4214,137 +4395,28 @@ class StoreController extends ChangeNotifier {
   }
 
   // ─────────────────────────────────────────────────────────────────────
-  // ANNUAIRE DE SITES (menu Scruteur — plan Scruteur V3 §4.4, EF v85)
+  // ANNUAIRE DE SITES (menu Scruteur)
   // ─────────────────────────────────────────────────────────────────────
-  // État LAZY STRICT : RIEN n'est chargé au démarrage ni à l'ouverture du
-  // menu Scruteur — uniquement au clic sur le bouton « 📂 Annuaire » de
-  // l'en-tête de l'écran (exigence propriétaire). Pas de polling, pas de
-  // persistance locale : l'annuaire vit uniquement en mémoire, le temps du
-  // dialog. Les lignes restent BRUTES (snake_case, colonnes de l'EF).
+  // La liste et les gestes vivent dans le dialogue (AnnuaireVue, créée à
+  // chaque ouverture). Rien n'est chargé avant le premier clic sur le bouton
+  // « 📂 Annuaire ». Le contrôleur ne garde que le total du bouton et la
+  // marque « serveur pas encore à jour » (aucun appel à la réouverture tant
+  // qu'elle est posée), remis à zéro à la déconnexion.
 
-  /// Lignes de la vue courante de l'annuaire (page + filtre courants).
-  List<Map<String, dynamic>> annuaireRows = const [];
+  /// Total du dernier chargement sans filtre ni recherche (null : jamais).
+  int? annuaireTotal;
 
-  /// Total serveur de la vue courante (toutes pages du filtre en cours) —
-  /// sert à la pagination du dialog.
-  int annuaireTotal = 0;
+  /// 404 des routes de l'annuaire : serveur pas encore à jour.
+  bool annuaireServeurAncien = false;
 
-  /// Total TOUT STATUT confondu — alimente le badge « (N sites) » du bouton
-  /// d'en-tête. Mis à jour UNIQUEMENT par les chargements non filtrés, pour
-  /// ne pas être écrasé par le total de l'onglet « Protégés anti-bot ».
-  int annuaireTotalAll = 0;
-
-  /// Page courante (0-based) de la vue affichée dans le dialog.
-  int annuairePage = 0;
-
-  /// Filtre statut de la vue courante : null = tous statuts (onglet
-  /// « Annuaire »), 'bot_protected' = onglet « Protégés anti-bot ».
-  String? annuaireStatus;
-
-  /// true pendant un fetch annuaire (spinner du dialog).
-  bool annuaireLoading = false;
-
-  /// true dès qu'un premier chargement a abouti — condition d'affichage du
-  /// badge « (N sites) » du bouton d'en-tête (lazy load strict : aucun appel
-  /// réseau avant le premier clic).
-  bool annuaireEverLoaded = false;
-
-  /// Charge une page de l'annuaire (EF annuaire/list, 50/page, tri serveur
-  /// par `frequence` desc). Gardes : sync null ou fetch déjà en vol.
-  Future<void> loadAnnuaire({int page = 0, String? status}) async {
-    if (sync == null || annuaireLoading) return;
-    annuaireLoading = true;
+  void noterAnnuaireTotal(int total) {
+    annuaireTotal = total;
     notifyListeners();
-    try {
-      final result = await sync!.fetchAnnuaire(page: page, status: status);
-      annuaireRows = result.rows;
-      annuaireTotal = result.total;
-      annuairePage = page;
-      annuaireStatus = status;
-      annuaireEverLoaded = true;
-      if (status == null) annuaireTotalAll = result.total;
-    } on AdminAuthException {
-      onAuthError?.call();
-    } catch (e) {
-      reportActionError('Annuaire non chargé (erreur serveur) : $e');
-    } finally {
-      annuaireLoading = false;
-      notifyListeners();
-    }
   }
 
-  /// Change le statut d'une entrée (✅ activer / ⚪ ignorer / Re-tester un
-  /// domaine protégé → candidat) puis recharge la vue courante.
-  Future<void> annuaireSetStatus(
-    Map<String, dynamic> row,
-    String newStatus,
-  ) async {
-    if (sync == null) return;
-    try {
-      await sync!.upsertAnnuaire({
-        'root_domain': row['root_domain'],
-        'status': newStatus,
-      });
-      // Si la ligne QUITTE le filtre courant (ex. Re-tester depuis l'onglet
-      // « Protégés anti-bot ») et que c'était la dernière de la page, on
-      // recule d'une page pour ne pas afficher une page vide.
-      final bool quitteFiltre =
-          annuaireStatus != null && annuaireStatus != newStatus;
-      final int page =
-          quitteFiltre && annuaireRows.length <= 1 && annuairePage > 0
-              ? annuairePage - 1
-              : annuairePage;
-      await loadAnnuaire(page: page, status: annuaireStatus);
-    } on AdminAuthException {
-      onAuthError?.call();
-    } catch (e) {
-      reportActionError(
-          'Statut annuaire non enregistré (erreur serveur) : $e');
-    }
-  }
-
-  /// Supprime une entrée de l'annuaire puis recharge la vue courante.
-  Future<void> annuaireDelete(String id) async {
-    if (sync == null) return;
-    try {
-      await sync!.deleteAnnuaireEntry(id);
-      // Dernière ligne de la page supprimée → recule d'une page.
-      final int page = annuaireRows.length <= 1 && annuairePage > 0
-          ? annuairePage - 1
-          : annuairePage;
-      await loadAnnuaire(page: page, status: annuaireStatus);
-    } on AdminAuthException {
-      onAuthError?.call();
-    } catch (e) {
-      reportActionError(
-          'Entrée annuaire non supprimée (erreur serveur) : $e');
-    }
-  }
-
-  /// Ajoute MANUELLEMENT un domaine à l'annuaire (statut actif, source
-  /// 'manuel') puis recharge la vue courante. [domain] est normalisé :
-  /// lowercase, sans schéma (« https:// ») ni chemin (« /… »).
-  Future<void> annuaireAdd(String domain) async {
-    if (sync == null) return;
-    String d = domain.trim().toLowerCase();
-    d = d.replaceFirst(RegExp(r'^[a-z][a-z0-9+.-]*://'), ''); // schéma
-    d = d.split('/').first; // chemin / query éventuels
-    if (d.isEmpty) {
-      reportActionError('Domaine invalide : « ${domain.trim()} »');
-      return;
-    }
-    try {
-      await sync!.upsertAnnuaire({
-        'root_domain': d,
-        'status': 'actif',
-        'source': 'manuel',
-      });
-      await loadAnnuaire(page: annuairePage, status: annuaireStatus);
-    } on AdminAuthException {
-      onAuthError?.call();
-    } catch (e) {
-      reportActionError('Domaine non ajouté (erreur serveur) : $e');
-    }
+  void noterAnnuaireServeurAncien(bool ancien) {
+    annuaireServeurAncien = ancien;
+    notifyListeners();
   }
 
   @override
@@ -5097,6 +5169,9 @@ class StoreController extends ChangeNotifier {
       // « Aucun compte banni » (essai local P4b-3 du 28/09/2026).
       _loadedDatasets.remove(SyncDataset.banned);
       _datasetLoadedAt.remove(SyncDataset.banned);
+      // Annuaire : total du bouton et marque du serveur oubliés.
+      annuaireTotal = null;
+      annuaireServeurAncien = false;
     }
   }
 

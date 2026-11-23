@@ -42,6 +42,7 @@ import '../../../domain/moderation_text.dart';
 import '../../widgets/moderation/moderation_ui.dart';
 import '../../widgets/moderation/review_detail_dialog.dart';
 import '../../widgets/moderation/strong_confirm_dialog.dart';
+import 'bots_plafonds_section.dart';
 import 'moderation_common.dart';
 
 class SettingsTab extends StatefulWidget {
@@ -629,6 +630,13 @@ class _SettingsTabState extends State<SettingsTab>
         _breaker(s, small),
         _section(theme, 'Plafonds'),
         _ceilings(),
+        // P10 L5 (§5.3, choix 1421) : plafonds S2 du compte des bots.
+        _section(theme, 'Plafonds des bots'),
+        BotsPlafondsSection(
+          sync: widget.sync,
+          onAuthError: widget.onAuthError,
+          refreshSeq: widget.refreshSeq,
+        ),
         _section(theme, 'Empreintes de règles autorisées'),
         _rules(small),
         _section(theme, 'Compteurs'),

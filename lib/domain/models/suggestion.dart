@@ -348,6 +348,18 @@ class AiRecommendation {
   /// avant, c'était un « guide écrit » souvent mal attribué (bilibili).
   final int? categoryVersion;
 
+  /// P10 L0c (choix 1196) : catégorie fine d'un avis `guides` de
+  /// `category_v` 3 et plus (clé `categorie_fine` : 'patch' | 'mod', ou
+  /// absente) ; lue telle quelle (texte), interprétée par la présélection.
+  final String? categorieFine;
+
+  /// Clé `patch_mod_hint` gardée brute (`{term, family}` de Sentinelle 2) :
+  /// sa famille sert aux avis `category_v` 2, d'avant la séparation.
+  final Map<String, dynamic>? patchModHint;
+
+  /// Famille de [patchModHint] ('patch' | 'mod'), null si absente.
+  String? get familleIndice => _rawString(patchModHint?['family']);
+
   /// §125 : nom de la chaîne (clés `youtube_channel` / `bili_channel` /
   /// `rutube_channel` écrites par Sentinelle) — retiré du titre
   /// d'insertion quand il en est détaché. Null = inconnu (page web…).
@@ -377,6 +389,8 @@ class AiRecommendation {
     this.foundVia,
     this.proposedTitle,
     this.categoryVersion,
+    this.categorieFine,
+    this.patchModHint,
     this.channelName,
   });
 
@@ -401,6 +415,14 @@ class AiRecommendation {
       if (langue != null) return langue;
     }
     return null;
+  }
+
+  /// P10 L5 (choix 1423) — provenance serveur de [langueProposee] :
+  /// `whisper` (2e passe), `analyse` (Sentinelle ou Scruteur), null sans
+  /// proposition.
+  String? get provenanceLangueProposee {
+    if (langueDes12(revueP5?.langueAveree) != null) return kProvenanceWhisper;
+    return langueProposee == null ? null : kProvenanceAnalyse;
   }
 
   /// Origine de [langueProposee] : [origineDeuxiemePasse], [origineGemma]
@@ -473,6 +495,10 @@ class AiRecommendation {
       foundVia: json['found_via'] as String?,
       proposedTitle: json['proposed_title'] as String?,
       categoryVersion: (json['category_v'] as num?)?.toInt(),
+      categorieFine: _rawString(json['categorie_fine']),
+      patchModHint: json['patch_mod_hint'] is Map
+          ? Map<String, dynamic>.from(json['patch_mod_hint'] as Map)
+          : null,
       channelName: (json['youtube_channel'] ??
               json['bili_channel'] ??
               json['rutube_channel'])
@@ -530,6 +556,8 @@ class AiRecommendation {
         'found_via': ?foundVia,
         'proposed_title': ?proposedTitle,
         'category_v': ?categoryVersion,
+        'categorie_fine': ?categorieFine,
+        'patch_mod_hint': ?patchModHint,
         // Relu par fromJson (première clé lue) : copie locale seulement.
         'youtube_channel': ?channelName,
       };

@@ -29,9 +29,11 @@ import 'package:mgt_admin/data/supabase_sync.dart';
 import 'package:mgt_admin/domain/models/category.dart';
 import 'package:mgt_admin/domain/models/content.dart';
 import 'package:mgt_admin/domain/models/game.dart';
+import 'package:mgt_admin/domain/models/game_alias.dart';
 import 'package:mgt_admin/domain/models/suggestion.dart';
 import 'package:mgt_admin/domain/models/suggestion_author.dart';
 import 'package:mgt_admin/state/store_controller.dart';
+import 'package:mgt_admin/ui/screens/games_screen.dart' show GameAliasesDialog;
 import 'package:mgt_admin/ui/screens/sentinelle_screen.dart';
 import 'package:provider/provider.dart';
 
@@ -93,6 +95,9 @@ class _Sync extends SupabaseSync {
   /// dialogue, « Jeux à créer ») : id → `video_language` reçu.
   final Map<String, String?> acceptedLanguages = <String, String?>{};
 
+  /// P10 L0c — validations unitaires : id → catégorie reçue.
+  final Map<String, String> acceptedCategories = <String, String>{};
+
   /// 18/10 — alias écrits par `games/aliases/set` (alias candidats cochés).
   final List<String> aliasesSet = <String>[];
 
@@ -105,12 +110,24 @@ class _Sync extends SupabaseSync {
     bool isVideo = false,
     DateTime? publishedAt,
     String? videoLanguage,
+    String? videoLanguageSource,
   }) async {
     acceptedLanguages[suggestionId] = videoLanguage;
+    acceptedCategories[suggestionId] = category.name;
     // Acceptée : le serveur ne la renvoie plus.
     analyzed = analyzed.where((s) => s.id != suggestionId).toList();
     gamesToCreate = gamesToCreate.where((s) => s.id != suggestionId).toList();
   }
+
+  /// P10 L5 (Z10-74) — alias rendus par `games/aliases/list`, une liste par
+  /// lecture (ouverture puis relecture à l'enregistrement).
+  final List<List<String>> aliasReads = <List<String>>[];
+
+  @override
+  Future<List<GameAlias>> fetchGameAliases(String gameId) async => <GameAlias>[
+    for (final String a in aliasReads.removeAt(0))
+      GameAlias(id: a, alias: a, aliasNorm: a.toLowerCase()),
+  ];
 
   @override
   Future<int> setGameAliases(
@@ -134,6 +151,24 @@ class _Sync extends SupabaseSync {
     return pending!.future.then((Map<String, dynamic> r) {
       // 18/10 : seuls les ids de `ok` quittent le « serveur » (un id en
       // `failed` y reste, comme après un échec partiel réel).
+      final Set<String> ok = <String>{
+        for (final Object? id in r['ok'] as List? ?? <Object?>[]) '$id',
+      };
+      analyzed = analyzed.where((s) => !ok.contains(s.id)).toList();
+      return r;
+    });
+  }
+
+  /// 21/11/2026 — lots `suggestions/reject-batch` reçus (ids) ; chaque lot
+  /// attend que le test complète [pendingReject].
+  final List<List<String>> rejectBatches = <List<String>>[];
+  Completer<Map<String, dynamic>>? pendingReject;
+
+  @override
+  Future<Map<String, dynamic>> rejectSuggestionsBatch(List<String> ids) {
+    rejectBatches.add(ids);
+    pendingReject = Completer<Map<String, dynamic>>();
+    return pendingReject!.future.then((Map<String, dynamic> r) {
       final Set<String> ok = <String>{
         for (final Object? id in r['ok'] as List? ?? <Object?>[]) '$id',
       };
@@ -611,6 +646,122 @@ void main() {
     expect(find.textContaining('Validation en cours'), findsNothing);
     // Sélection de « 99% sûr » gardée (sa ligne cochée), celle de
     // « Attente » vidée.
+    expect(find.text('Valider sélection (1)'), findsOneWidget);
+
+    await _unmount(tester);
+  });
+
+  testWidgets('21/11 : « Supprimer sélection (N) » dans l\'en-tête de '
+      '« Attente 2ème passe » seulement — confirmation, rejet en lot des lignes '
+      'cochées, progression dans SON en-tête, « 99% sûr » intact', (
+    WidgetTester tester,
+  ) async {
+    final List<Suggestion> rows = <Suggestion>[
+      _analyzed(
+        'https://www.youtube.com/watch?v=SSSSSSSSSS1',
+        'Sure 1',
+        confidence: 1.0,
+      ),
+      _analyzed('https://www.youtube.com/watch?v=AAAAAAAAAA1', 'Wait 1'),
+      _analyzed('https://www.youtube.com/watch?v=AAAAAAAAAA2', 'Wait 2'),
+    ];
+    final StoreController store = await _mount(tester, rows);
+    final _Sync sync = store.sync! as _Sync;
+    final Finder wait = find.byKey(_kWait);
+    final Finder sure = find.byKey(_kSure);
+    final double yWait = tester.getTopLeft(find.text('Attente 2ème passe')).dy;
+    final double yWaitTable = tester.getTopLeft(wait).dy;
+
+    // Rien de coché : pas de bouton. Une ligne cochée dans « 99% sûr » :
+    // toujours pas de bouton (il n'existe que dans « Attente »).
+    expect(find.textContaining('Supprimer sélection ('), findsNothing);
+    await tester.tap(
+      find
+          .descendant(
+            of: sure,
+            matching: find.byIcon(Icons.check_box_outline_blank_rounded),
+          )
+          .at(1),
+    );
+    await tester.pump();
+    expect(find.textContaining('Supprimer sélection ('), findsNothing);
+    // 1re ligne de « Attente » cochée (index 0 = case de la page).
+    await tester.tap(
+      find
+          .descendant(
+            of: wait,
+            matching: find.byIcon(Icons.check_box_outline_blank_rounded),
+          )
+          .at(1),
+    );
+    await tester.pump();
+    final Finder button = find.text('Supprimer sélection (1)');
+    expect(button, findsOneWidget);
+    final double yButton = tester.getTopLeft(button).dy;
+    expect(yButton >= yWait - 4 && yButton < yWaitTable, isTrue);
+
+    // Annuler : rien ne part.
+    await tester.tap(button);
+    await tester.pump();
+    expect(find.text('Supprimer 1 suggestion(s) ?'), findsOneWidget);
+    expect(find.textContaining("reste dans l'anti-doublons"), findsOneWidget);
+    await tester.tap(find.text('Annuler'));
+    await tester.pump();
+    expect(sync.rejectBatches, isEmpty);
+
+    await http.runWithClient(() async {
+      await tester.tap(button);
+      await tester.pump();
+      await tester.tap(find.text('Supprimer la sélection'));
+      await tester.pump();
+      await tester.pump();
+    }, () => _neutralHttp);
+
+    // Seule la ligne cochée de « Attente » part, par le rejet en lot.
+    expect(sync.rejectBatches, <List<String>>[
+      <String>[rows[1].id],
+    ]);
+    expect(sync.batches, isEmpty);
+    // Pendant le rejet : progression dans l'en-tête de « Attente », aucun
+    // bouton de lot actif.
+    final Finder progress = find.textContaining('Suppression en cours');
+    expect(progress, findsOneWidget);
+    expect((tester.getTopLeft(progress).dy - yWait).abs() < 40, isTrue);
+    expect(find.textContaining('Supprimer sélection ('), findsNothing);
+    expect(find.textContaining('Valider sélection'), findsNothing);
+    for (final FilledButton b in tester.widgetList<FilledButton>(
+      find.ancestor(
+        of: find.text('Tout valider'),
+        matching: find.byWidgetPredicate((Widget w) => w is FilledButton),
+      ),
+    )) {
+      expect(b.onPressed, isNull);
+    }
+
+    await http.runWithClient(() async {
+      sync.pendingReject!.complete(<String, dynamic>{
+        'ok': sync.rejectBatches.single,
+        'failed': <Object?>[],
+      });
+      for (int i = 0; i < 20; i++) {
+        await tester.pump();
+      }
+    }, () => _neutralHttp);
+    await tester.runAsync(() async {
+      for (int i = 0; i < 30; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+    await tester.pump();
+
+    expect(
+      store.sentinelleAwaitingSecondPass.map((Suggestion s) => s.id),
+      <String>[rows[2].id],
+    );
+    expect(store.sentinelleTrusted, hasLength(1));
+    expect(find.textContaining('Suppression en cours'), findsNothing);
+    // Sélection de « Attente » vidée, celle de « 99% sûr » gardée.
+    expect(find.textContaining('Supprimer sélection ('), findsNothing);
     expect(find.text('Valider sélection (1)'), findsOneWidget);
 
     await _unmount(tester);
@@ -1384,6 +1535,208 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('P10 L0c : avis MoD (category_v 3, categorie_fine « mod ») — '
+      'MoD fermé : « Patch · MoD plus tard » affiché et `guides` envoyé ; '
+      'MoD ouvert : « MoD » affiché et `mods` envoyé ; avis sans '
+      'categorie_fine : « Patch · à vérifier »', (WidgetTester tester) async {
+    const Map<String, Object?> avisMod = <String, Object?>{
+      'suggested_category': 'guides',
+      'category_v': 3,
+      'categorie_fine': 'mod',
+    };
+    Future<void> toutValider(_Sync sync, int n) async {
+      await http.runWithClient(() async {
+        await _tapVisible(tester, find.text('Tout valider'));
+        await tester.tap(find.text('Tout valider').last);
+        await tester.pump();
+        await tester.pump();
+      }, () => _neutralHttp);
+      expect(sync.batches.single, hasLength(n));
+      await _cliquer(tester, () async {
+        sync.pending!.complete(<String, dynamic>{
+          'ok': sync.batches.single,
+          'failed': <Object?>[],
+        });
+      });
+    }
+
+    // MoD fermé (défaut).
+    final Suggestion ferme = _analyzed(
+      'https://www.youtube.com/watch?v=MMMMMMMMMM1',
+      'Mod 1',
+      ai: avisMod,
+    );
+    final Suggestion aVerifier = _analyzed(
+      'https://www.youtube.com/watch?v=MMMMMMMMMM2',
+      'Patch ?',
+      ai: const <String, Object?>{
+        'suggested_category': 'guides',
+        'category_v': 3,
+      },
+    );
+    StoreController store = await _mount(
+      tester,
+      <Suggestion>[ferme, aVerifier],
+    );
+    expect(store.categorieModOuverte, isFalse);
+    expect(find.text('Patch · MoD plus tard'), findsOneWidget);
+    expect(find.text('Patch · à vérifier'), findsOneWidget);
+    await toutValider(store.sync! as _Sync, 2);
+    final Map<String, String> envoyees = <String, String>{
+      for (final Map<String, dynamic> m in (store.sync! as _Sync).batchItems)
+        m['id'] as String: m['category'] as String,
+    };
+    expect(envoyees, <String, String>{
+      ferme.id: 'guides',
+      aVerifier.id: 'guides',
+    });
+    await _unmount(tester);
+
+    // MoD ouvert.
+    final Suggestion ouvert = _analyzed(
+      'https://www.youtube.com/watch?v=MMMMMMMMMM3',
+      'Mod 3',
+      ai: avisMod,
+    );
+    store = await _mount(tester, <Suggestion>[ouvert]);
+    store.setCategorieModOuverte(true);
+    await tester.pump();
+    expect(find.text('Patch · MoD plus tard'), findsNothing);
+    expect(find.text('MoD'), findsWidgets);
+    await toutValider(store.sync! as _Sync, 1);
+    expect(
+      (store.sync! as _Sync).batchItems.single['category'],
+      'mods',
+    );
+    await _unmount(tester);
+  });
+
+  testWidgets('P10 L0c : dialogue « Ajouter manuellement » — avis MoD : '
+      'MoD fermé → Patch présélectionné (« MoD plus tard »), MoD absent de '
+      'la liste, `guides` envoyé ; MoD ouvert → MoD présélectionné et '
+      'envoyé', (WidgetTester tester) async {
+    Suggestion verif(int i) => _analyzed(
+      'https://www.youtube.com/watch?v=VVVVVVVVVV$i',
+      'Verif $i',
+      verdict: 'caution',
+      confidence: 0.5,
+      ai: const <String, Object?>{
+        'suggested_category': 'guides',
+        'category_v': 3,
+        'categorie_fine': 'mod',
+      },
+    );
+    final Suggestion v1 = verif(1);
+    final Suggestion v2 = verif(2);
+    final StoreController store = await _mount(tester, <Suggestion>[v1, v2]);
+    final _Sync sync = store.sync! as _Sync;
+    expect(store.sentinelleToVerify, hasLength(2));
+    final Finder categorie = find.byType(
+      DropdownButtonFormField<ContentCategory>,
+    );
+    Future<void> ouvrir(Suggestion s) async {
+      await _tapVisible(
+        tester,
+        find.descendant(
+          of: _ligne(_langueDe(s)),
+          matching: find.byTooltip('Ajouter manuellement'),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Valider la suggestion'), findsOneWidget);
+    }
+
+    Future<void> valider() async {
+      await _cliquer(tester, () => tester.tap(find.text('Valider et ajouter')));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Valider la suggestion'), findsNothing);
+    }
+
+    ContentCategory? choisie() =>
+        tester.state<FormFieldState<ContentCategory>>(categorie).value;
+
+    // MoD fermé.
+    await ouvrir(v1);
+    expect(choisie(), ContentCategory.guides);
+    expect(find.text('Présélection : MoD plus tard'), findsOneWidget);
+    await tester.ensureVisible(categorie);
+    await tester.tap(categorie);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('MoD'), findsNothing);
+    expect(find.text('Links'), findsWidgets);
+    await tester.tap(find.text('Patch').last);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await valider();
+
+    // MoD ouvert.
+    store.setCategorieModOuverte(true);
+    await tester.pump();
+    await ouvrir(v2);
+    expect(choisie(), ContentCategory.mods);
+    expect(find.textContaining('Présélection :'), findsNothing);
+    await valider();
+
+    expect(sync.acceptedCategories, <String, String>{
+      v1.id: 'guides',
+      v2.id: 'mods',
+    });
+    await _unmount(tester);
+  });
+
+  testWidgets('P10 L0c : contrôleur — un choix `mods` (valeur gardée, '
+      'lot) ou, sans choix, un avis MoD part en `guides` tant que MoD est '
+      'fermé, en `mods` sinon', (
+    WidgetTester tester,
+  ) async {
+    Suggestion jeu(int i) => _analyzed(
+      'https://www.youtube.com/watch?v=GGGGGGGGGG$i',
+      'Jeu $i',
+      needsGameCreation: true,
+      ai: const <String, Object?>{
+        'suggested_category': 'guides',
+        'category_v': 3,
+        'categorie_fine': 'mod',
+      },
+    );
+    final Suggestion g1 = jeu(1);
+    final Suggestion g2 = jeu(2);
+    final Suggestion g3 = jeu(3);
+    final Suggestion g4 = jeu(4);
+    final StoreController store = await _mount(
+      tester,
+      const <Suggestion>[],
+      gamesToCreate: <Suggestion>[g1, g2, g3, g4],
+    );
+    final _Sync sync = store.sync! as _Sync;
+    Future<void> accepter(Suggestion s, {bool choix = true}) =>
+        tester.runAsync(
+          () => http.runWithClient(
+            () => store.acceptAllGamesToCreate(
+              <Suggestion>[s],
+              gameNameOverrides: <String, String>{s.id: 'Jeu neutre'},
+              categoryOverrides: choix
+                  ? <String, String>{s.id: 'mods'}
+                  : null,
+            ),
+            () => _neutralHttp,
+          ),
+        );
+    await accepter(g1);
+    await accepter(g3, choix: false);
+    store.setCategorieModOuverte(true);
+    await accepter(g2);
+    await accepter(g4, choix: false);
+    expect(sync.acceptedCategories, <String, String>{
+      g1.id: 'guides',
+      g3.id: 'guides',
+      g2.id: 'mods',
+      g4.id: 'mods',
+    });
+    await _unmount(tester);
+  });
+
   testWidgets('18/10 (T18-D) : « Jeux à créer » — colonne « Langue pour '
       'insertion (modifiable) » avant « Actions » ; « Créer », « Valider '
       'sélection » et « Tout accepter » envoient la langue affichée '
@@ -1489,5 +1842,71 @@ void main() {
     });
 
     await _unmount(tester);
+  });
+
+  testWidgets('(L5-A2) dialogue Alias : un alias déjà envoyé se retire seul, '
+      'celui envoyé entre-temps par Vision2 reste (Z10-74)', (
+    WidgetTester tester,
+  ) async {
+    browserLocalStorage.clear();
+    final _Sync sync = _Sync(const <Suggestion>[])
+      ..aliasReads.addAll(<List<String>>[
+        <String>['D4', 'Diablo IV'],
+        <String>['D4', 'Diablo IV', 'Diablo Quatre'],
+      ]);
+    late StoreController store;
+    await tester.runAsync(() async {
+      await http.runWithClient(() async {
+        store = StoreController(
+          Store(
+            gamesSeed: '[]',
+            contentsSeed: '[]',
+            suggestionsSeed: '[]',
+            bannedSeed: '[]',
+            plusSeed: '[]',
+          ),
+          sync: sync,
+        );
+        for (int i = 0; i < 30; i++) {
+          await Future<void>.delayed(Duration.zero);
+        }
+      }, () => _neutralHttp);
+    });
+    final Game jeu = Game(
+      id: _gameId,
+      name: 'Jeu neutre',
+      createdAt: DateTime.utc(2026, 1, 1),
+    );
+    await tester.pumpWidget(
+      ChangeNotifierProvider<StoreController>.value(
+        value: store,
+        child: MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (BuildContext ctx) => TextButton(
+                onPressed: () => showDialog<void>(
+                  context: ctx,
+                  builder: (_) => GameAliasesDialog(game: jeu),
+                ),
+                child: const Text('ouvrir'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('ouvrir'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 alias'), findsOneWidget);
+    // Retire « D4 » (croix de sa puce), puis enregistre.
+    tester.widget<InputChip>(find.widgetWithText(InputChip, 'D4')).onDeleted!();
+    await tester.pump();
+    await tester.tap(find.text('Sauvegarder'));
+    await tester.pumpAndSettle();
+    expect(sync.aliasReads, isEmpty); // relu à l'enregistrement
+    expect(sync.aliasesSet, <String>['Diablo IV', 'Diablo Quatre']);
+    expect(find.textContaining('1 alias envoyé(s) entre-temps gardé(s)'),
+        findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

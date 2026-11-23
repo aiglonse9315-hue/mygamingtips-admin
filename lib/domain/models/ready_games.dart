@@ -21,6 +21,7 @@ class ReadyGame {
     required this.validatedTotal,
     this.video = 0,
     this.guides = 0,
+    this.mods = 0,
     this.links = 0,
     required this.distinctUrls,
     this.updatedAt,
@@ -31,6 +32,10 @@ class ReadyGame {
   final int validatedTotal;
   final int video;
   final int guides;
+
+  /// Clé `mods` de l'aperçu (0110, P10 L0c) ; absente (v97, aperçu de 0095)
+  /// → 0.
+  final int mods;
   final int links;
   final int distinctUrls;
   final DateTime? updatedAt;
@@ -51,6 +56,7 @@ class ReadyGame {
       validatedTotal: total,
       video: _int(j['video']) ?? 0,
       guides: _int(j['guides']) ?? 0,
+      mods: _int(j['mods']) ?? 0,
       links: _int(j['links']) ?? 0,
       // Absent → pas de doublon supposé.
       distinctUrls: _int(j['distinct_urls']) ?? total,

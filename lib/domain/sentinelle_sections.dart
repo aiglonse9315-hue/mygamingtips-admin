@@ -66,6 +66,18 @@ SentinelleSection sentinelleSectionOf(Suggestion s) {
   return SentinelleSection.toVerify;
 }
 
+/// P10 L5 (F4 de P5, Z9-93, choix 1425) — ligne que la validation EN LOT
+/// (« Tout valider », « Valider sélection » de « 99% sûr » et
+/// d'« Attente ») peut prendre : recommandée, ni « jeu à créer » ni « jeu
+/// non vérifié ». Les autres se valident une par une.
+bool validableEnLot(Suggestion s) {
+  final AiRecommendation? ai = s.aiRecommendation;
+  return ai != null &&
+      ai.verdict == AiVerdict.recommended &&
+      !ai.needsGameCreation &&
+      !ai.gameUnverified;
+}
+
 /// Contenus d'une liste répartis par section, dans l'ordre de la liste ;
 /// « À vérifier » montre d'abord les « astuces courtes sans parole » de la
 /// 2e passe (partition STABLE : l'ordre du serveur est gardé dans chaque

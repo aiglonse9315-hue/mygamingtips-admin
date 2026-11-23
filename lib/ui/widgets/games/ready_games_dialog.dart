@@ -46,7 +46,7 @@ const String kReadyGamesOverLimitNotice =
 /// Ligne d'un jeu de l'aperçu.
 String readyGameLine(ReadyGame g) =>
     '${g.name} — ${g.validatedTotal} contenus '
-    '(V ${g.video} · G ${g.guides} · L ${g.links})';
+    '(G ${g.video} · P ${g.guides} · M ${g.mods} · L ${g.links})';
 
 class ReadyGamesDialog extends StatefulWidget {
   const ReadyGamesDialog({

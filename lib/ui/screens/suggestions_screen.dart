@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart' as ul;
 
 import '../../core/auth/auth_controller.dart';
 import '../../core/theme/colors.dart';
+import '../../domain/categorie_preselection.dart';
 import '../../domain/ids.dart';
 import '../../domain/models/banned_user.dart';
 import '../../domain/models/suggestion.dart';
@@ -607,7 +608,7 @@ class _AiBadge extends StatelessWidget {
         ? '\nJeu suggéré: ${rec.suggestedGame}'
         : '';
     final cat = rec.suggestedCategory != null
-        ? '\nCatégorie suggérée: ${rec.suggestedCategory}'
+        ? '\nCatégorie suggérée: ${libelleCategorieSuggeree(rec)}'
         : '';
 
     return Tooltip(

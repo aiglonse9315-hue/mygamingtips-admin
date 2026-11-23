@@ -136,6 +136,22 @@ class _FakeSync extends SupabaseSync {
     serverGames = serverGames.where((Game g) => g.id != id).toList();
   }
 
+  /// P10 L13b2 (Z03-1) — jeux créés par `games` (ligne rendue, UUID neutre).
+  final List<String> crees = <String>[];
+
+  @override
+  Future<Game> upsertGame(Game game) async {
+    final Game g = Game(
+      id: '44444444-5555-4666-8777-${(crees.length + 1).toString().padLeft(12, '0')}',
+      name: game.name,
+      active: game.active,
+      createdAt: DateTime.utc(2026, 11, 23),
+    );
+    crees.add(g.id);
+    serverGames = <Game>[...serverGames, g];
+    return g;
+  }
+
   @override
   Future<List<BannedUser>> fetchBannedList() async {
     bannedListReads++;
@@ -209,9 +225,15 @@ class _FakeSync extends SupabaseSync {
   final List<String> accepted = <String>[];
   Object? acceptError;
 
+  /// P10 L13b2 — `game_id` reçu à chaque validation (même ordre).
+  final List<String> acceptedGameIds = <String>[];
+
   /// 18/10 — `video_language` reçu à chaque validation (même ordre que
   /// [accepted]).
   final List<String?> acceptedLanguages = <String?>[];
+
+  /// P10 L5 — `video_language_source` reçu à chaque validation.
+  final List<String?> acceptedSources = <String?>[];
 
   @override
   Future<void> acceptSuggestion({
@@ -222,9 +244,12 @@ class _FakeSync extends SupabaseSync {
     bool isVideo = false,
     DateTime? publishedAt,
     String? videoLanguage,
+    String? videoLanguageSource,
   }) async {
     accepted.add(suggestionId);
+    acceptedGameIds.add(gameId);
     acceptedLanguages.add(videoLanguage);
+    acceptedSources.add(videoLanguageSource);
     final Object? e = acceptError;
     if (e != null) throw e;
   }
@@ -232,11 +257,28 @@ class _FakeSync extends SupabaseSync {
   /// 18/10 — éléments reçus par `suggestions/accept-batch` (tous validés).
   final List<Map<String, dynamic>> batchItems = <Map<String, dynamic>>[];
 
+  /// P10 L5 — réponse imposée de `accept-batch` (sinon tout validé).
+  Map<String, dynamic>? batchResponse;
+
+  /// P10 L5 — écritures de `contents` : (langue, provenance admin).
+  final List<(String?, bool)> upserts = <(String?, bool)>[];
+
+  @override
+  Future<Content> upsertContent(
+    Content content, {
+    bool langueAdmin = false,
+  }) async {
+    upserts.add((content.videoLanguage, langueAdmin));
+    return content;
+  }
+
   @override
   Future<Map<String, dynamic>> acceptSuggestionsBatch(
     List<Map<String, dynamic>> items,
   ) async {
     batchItems.addAll(items);
+    final Map<String, dynamic>? imposee = batchResponse;
+    if (imposee != null) return imposee;
     return <String, dynamic>{
       'ok': <String>[
         for (final Map<String, dynamic> m in items) m['id'] as String,
@@ -458,6 +500,8 @@ void main() {
         ]) {
           _store().saveCursor(n, '2026-10-12T08:00:00.000Z', now);
         }
+        // Panneau déjà à quatre catégories (P10 L0c) : curseurs gardés.
+        browserLocalStorage['mgt_admin_categories_v'] = '4';
         final _FakeSync sync = _FakeSync()
           ..serverAnalyzed = <Suggestion>[r, scruteur];
         final StoreController c = await _production(sync);
@@ -1093,6 +1137,296 @@ void main() {
         await _settle();
         expect(c.inactiveGames, isEmpty);
         expect(c.inactiveGamesLoading, isFalse);
+      });
+    });
+  });
+
+  group('Annuaire (bouton d’en-tête)', () {
+    test('total et marque « serveur pas encore à jour » oubliés à la déconnexion', () async {
+      await _run(() async {
+        final StoreController c = await _production(_FakeSync());
+        c.updateAdminToken(testJwt()); // session ouverte
+        await _settle();
+        c.noterAnnuaireTotal(12);
+        c.noterAnnuaireServeurAncien(true);
+        expect(c.annuaireTotal, 12);
+        expect(c.annuaireServeurAncien, isTrue);
+        c.updateAdminToken(null);
+        expect(c.annuaireTotal, isNull);
+        expect(c.annuaireServeurAncien, isFalse);
+      });
+    });
+  });
+
+  group('P10 L5 — langue, lot et codes de la validation (§27)', () {
+    Suggestion ligne({
+      Map<String, Object?> ai = const <String, Object?>{},
+      String verdict = 'recommended',
+    }) => _analyzed(
+      _ytUrl,
+      verdict: verdict,
+      confidence: 1.0,
+      ai: <String, Object?>{
+        'suggested_game': 'Jeu neutre',
+        'suggested_category': 'video',
+        ...ai,
+      },
+    );
+
+    test('(L5-C1) provenance par chemin : proposée gardée (analyse, '
+        'whisper), changée ou « Aucune » → admin, rien → absente', () async {
+      await _run(() async {
+        final _FakeSync sync = _FakeSync()..serverGames = <Game>[_game()];
+        final StoreController c = await _production(sync);
+        const Map<String, Object?> en = <String, Object?>{
+          'detected_language': 'EN',
+        };
+        const Map<String, Object?> de = <String, Object?>{
+          'detected_language': 'EN',
+          'revue_p5': <String, Object?>{'langue_averee': 'DE'},
+        };
+        await c.acceptOneClick(ligne(ai: en), videoLanguage: 'EN');
+        await c.acceptOneClick(ligne(ai: en), videoLanguage: 'JA');
+        await c.acceptOneClick(ligne(ai: en)); // « Aucune »
+        await c.acceptOneClick(ligne(ai: de), videoLanguage: 'de');
+        await c.acceptOneClick(ligne()); // ni langue ni proposition
+        await c.acceptSuggestion(
+          suggestion: ligne(ai: de),
+          gameId: _gameId,
+          category: ContentCategory.video,
+          titleAdmin: 'Titre neutre',
+          videoLanguage: 'FR',
+        );
+        await c.acceptGameToCreate(ligne(ai: en), 'Jeu neutre',
+            videoLanguage: 'EN');
+        await _settle();
+        expect(sync.acceptedSources, <String?>[
+          'analyse',
+          'admin',
+          'admin',
+          'whisper',
+          null,
+          'admin',
+          'analyse',
+        ]);
+      });
+    });
+
+    test('(L5-C2) lot : seuls les recommandés hors jeu à créer et jeu non '
+        'vérifié partent, avec leur provenance ; avis des lignes '
+        'laissées', () async {
+      await _run(() async {
+        final _FakeSync sync = _FakeSync()..serverGames = <Game>[_game()];
+        final StoreController c = await _production(sync);
+        final Suggestion ok = ligne(ai: const <String, Object?>{
+          'detected_language': 'EN',
+        });
+        final int validated = await c.acceptSentinelleBatch(
+          <Suggestion>[
+            ok,
+            ligne(ai: const <String, Object?>{'needs_game_creation': true}),
+            ligne(ai: const <String, Object?>{'game_unverified': true}),
+            ligne(verdict: 'caution'),
+          ],
+          videoLanguages: <String, String?>{ok.id: 'EN'},
+        );
+        await _settle();
+        expect(validated, 1);
+        expect(sync.batchItems, hasLength(1));
+        expect(sync.batchItems.single['id'], ok.id);
+        expect(sync.batchItems.single['video_language_source'], 'analyse');
+        expect(c.lastActionNotice, contains('3 suggestion(s) laissée(s)'));
+      });
+    });
+
+    test('(L5-C3) 409 suggestion_non_en_attente et 404 : ligne retirée, '
+        'jamais remise ; autre 409 : remise, avec le texte du serveur', () async {
+      await _run(() async {
+        final _FakeSync sync = _FakeSync()..serverGames = <Game>[_game()];
+        final StoreController c = await _production(sync);
+        sync.acceptError = const AdminApiException(
+          409,
+          'La suggestion n\'est plus en attente : rien n\'est écrit.',
+          body: <String, dynamic>{'code': 'suggestion_non_en_attente'},
+        );
+        final Suggestion a = ligne();
+        await c.acceptOneClick(a);
+        await _settle();
+        expect(c.sentinelleSuggestions.any((Suggestion s) => s.id == a.id),
+            isFalse);
+        expect(c.lastActionNotice, StoreController.kTexteNonEnAttente);
+        expect(c.lastActionError, isNull);
+        sync.acceptError =
+            const AdminApiException(404, 'Suggestion introuvable.');
+        final Suggestion b = ligne();
+        await c.acceptGameToCreate(b, 'Jeu neutre');
+        await _settle();
+        expect(c.gamesToCreate.any((Suggestion s) => s.id == b.id), isFalse);
+        expect(c.lastActionError, isNull);
+        sync.acceptError = const AdminApiException(
+          409,
+          'Autre refus du serveur.',
+          body: <String, dynamic>{'code': 'autre_code'},
+        );
+        final Suggestion x = ligne();
+        await c.acceptOneClick(x);
+        await _settle();
+        expect(c.sentinelleSuggestions.any((Suggestion s) => s.id == x.id),
+            isTrue);
+        expect(c.lastActionError,
+            'Suggestion non validée : Autre refus du serveur.');
+      });
+    });
+
+    test('(L13B2-C5) Z03-1 : jeu créé par la validation jamais effacé, nommé '
+        'dans l’avis sur 409 suggestion_non_en_attente ou 404, rien pour un jeu '
+        'déjà là ; jeu INACTIF du même nom repris AVANT la recherche '
+        'partielle, jamais doublé (V3-10)', () async {
+      await _run(() async {
+        final _FakeSync sync = _FakeSync()..serverGames = <Game>[_game()];
+        final StoreController c = await _production(sync);
+        sync.acceptError = const AdminApiException(
+          409,
+          'La suggestion n\'est plus en attente : rien n\'est écrit.',
+          body: <String, dynamic>{'code': 'suggestion_non_en_attente'},
+        );
+        await c.acceptOneClick(ligne(ai: const <String, Object?>{
+          'suggested_game': 'Zz Jeu créé L13b2',
+        }));
+        await _settle();
+        expect(sync.crees, hasLength(1));
+        expect(sync.deleted, isEmpty, reason: 'NON-DESTRUCTION');
+        expect(c.lastActionNotice, '${StoreController.kTexteNonEnAttente} Le '
+            'jeu « Zz Jeu créé L13b2 » a été créé pour cette validation : '
+            's’il est resté vide, retirez-le au panneau.');
+        sync.acceptError =
+            const AdminApiException(404, 'Suggestion introuvable.');
+        await c.acceptGameToCreate(ligne(), 'Zz Jeu créé L13b2 bis');
+        await _settle();
+        expect(sync.crees, hasLength(2));
+        expect(c.lastActionNotice, contains('« Zz Jeu créé L13b2 bis »'));
+        // Jeu déjà là : rien n'est dit de lui.
+        await c.acceptGameToCreate(ligne(), 'Jeu neutre');
+        await _settle();
+        expect(c.lastActionNotice, StoreController.kTexteNonEnAttente);
+        // Autre refus : jeu créé gardé (comme avant), ligne remise.
+        sync.acceptError = const AdminApiException(
+          409,
+          'Autre refus du serveur.',
+          body: <String, dynamic>{'code': 'autre_code'},
+        );
+        await c.acceptGameToCreate(ligne(), 'Zz Jeu créé L13b2 ter');
+        await _settle();
+        expect(sync.crees, hasLength(3));
+        expect(sync.deleted, isEmpty);
+        // V3-10 : un jeu inactif chargé du même nom est repris, avant un jeu
+        // actif dont le nom est contenu dans le sien (« Zz Jeu »).
+        sync.acceptError = null;
+        await c.addGame(name: 'Zz Jeu');
+        await _settle();
+        unawaited(c.loadInactiveGames());
+        await _settle();
+        const String inactif = '55555555-6666-4777-8888-999999999999';
+        sync.inactiveLoads.last.complete(<Game>[
+          Game(
+            id: inactif,
+            name: 'Zz Jeu Inactif',
+            active: false,
+            createdAt: DateTime.utc(2026, 1, 1),
+          ),
+        ]);
+        await _settle();
+        final int avant = sync.accepted.length;
+        await c.acceptGameToCreate(ligne(), 'zz jeu inactif');
+        await c.acceptOneClick(ligne(ai: const <String, Object?>{
+          'suggested_game': 'ZZ JEU INACTIF',
+        }));
+        await _settle();
+        expect(sync.crees, hasLength(4), reason: 'aucun doublon créé');
+        expect(sync.accepted.length, avant + 2);
+        expect(sync.acceptedGameIds.sublist(avant), <String>[inactif, inactif]);
+      });
+    });
+
+    test('(L5-C4) lot : « déjà accepted » compté réussi, autre skipped '
+        'retiré avec un avis, rien remis en attente', () async {
+      await _run(() async {
+        final _FakeSync sync = _FakeSync()..serverGames = <Game>[_game()];
+        final StoreController c = await _production(sync);
+        final Suggestion a = ligne();
+        final Suggestion b = ligne();
+        final Suggestion x = ligne();
+        sync.batchResponse = <String, dynamic>{
+          'ok': <String>[a.id],
+          'skipped': <Object?>[
+            <String, Object?>{'id': b.id, 'reason': 'déjà accepted'},
+            <String, Object?>{'id': x.id, 'reason': 'déjà rejected'},
+          ],
+          'failed': <Object?>[],
+        };
+        final int validated =
+            await c.acceptSentinelleBatch(<Suggestion>[a, b, x]);
+        await _settle();
+        expect(validated, 2);
+        expect(c.lastActionError, isNull);
+        expect(c.lastActionNotice, contains('1 suggestion(s) n’étaient plus'));
+        for (final Suggestion s in <Suggestion>[a, b, x]) {
+          expect(c.sentinelleSuggestions.any((Suggestion y) => y.id == s.id),
+              isFalse);
+        }
+      });
+    });
+
+    test('(L5-C5) contenus : ajout avec langue → admin, sans → rien ; '
+        'modification : admin seulement si la langue change, « Aucune » '
+        'efface', () async {
+      await _run(() async {
+        final _FakeSync sync = _FakeSync()..serverGames = <Game>[_game()];
+        final StoreController c = await _production(sync);
+        await c.addContent(
+          gameId: _gameId,
+          category: ContentCategory.video,
+          url: 'https://exemple.invalid/v1',
+          videoLanguage: 'fr',
+        );
+        // Id local `c-<millisecondes>` : deux ajouts dans la même
+        // milliseconde auraient le même id.
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await c.addContent(
+          gameId: _gameId,
+          category: ContentCategory.video,
+          url: 'https://exemple.invalid/v2',
+        );
+        final Content v1 = c.contents
+            .firstWhere((Content x) => x.url == 'https://exemple.invalid/v1');
+        await c.updateContent(v1,
+            titleAdmin: 'Titre', url: v1.url, videoLanguage: 'FR');
+        await c.updateContent(v1, titleAdmin: 'Titre', url: v1.url);
+        await _settle();
+        expect(sync.upserts, <(String?, bool)>[
+          ('FR', true),
+          (null, false),
+          ('FR', false),
+          (null, true),
+        ]);
+        expect(
+          c.contents
+              .firstWhere((Content x) => x.id == v1.id)
+              .videoLanguage,
+          isNull,
+        );
+        // Relecture CRIT-1 : dialogue ouvert sur « Aucune », langue « EN »
+        // arrivée dans le cache entre-temps, langue non touchée → rien
+        // d'effacé, aucune provenance.
+        await c.updateContent(v1,
+            titleAdmin: 'Titre', url: v1.url, videoLanguage: 'EN');
+        final Content perime = c.contents
+            .firstWhere((Content x) => x.id == v1.id)
+            .copyWith(videoLanguage: () => null);
+        sync.upserts.clear();
+        await c.updateContent(perime, titleAdmin: 'Titre 2', url: v1.url);
+        await _settle();
+        expect(sync.upserts, <(String?, bool)>[('EN', false)]);
       });
     });
   });

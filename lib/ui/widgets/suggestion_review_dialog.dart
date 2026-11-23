@@ -13,6 +13,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/i18n/app_languages.dart';
 import '../../core/theme/colors.dart';
+import '../../domain/categorie_preselection.dart';
 import '../../domain/langue_insertion.dart';
 import '../../domain/models/category.dart';
 import '../../domain/models/game.dart';
@@ -60,6 +61,13 @@ const String _kAucuneLangue = '';
 class _SuggestionReviewDialogState extends State<SuggestionReviewDialog> {
   String? _gameId;
   ContentCategory _category = ContentCategory.video;
+
+  /// P10 L0c : note de la présélection (« à vérifier », « MoD plus tard »),
+  /// vide dès que l'admin choisit une catégorie.
+  String _noteCategorie = '';
+
+  /// Interrupteur « Catégorie MoD ouverte » lu à l'ouverture du dialogue.
+  bool _modOuvert = false;
   late final TextEditingController _title;
   late final TextEditingController _image;
 
@@ -98,18 +106,16 @@ class _SuggestionReviewDialogState extends State<SuggestionReviewDialog> {
     _title = TextEditingController(text: title);
     _image = TextEditingController();
 
-    // Auto-remplissage de la catégorie — §123 : page web → Links ; vidéo
-    // (YouTube, bilibili, RUTUBE, Twitch) → Vidéo, ou Patch & MoD si une
-    // analyse §123+ l'y a classée (avant, « guides » = guide écrit).
-    if (!StoreController.isVideoPlatformUrl(widget.suggestion.url)) {
-      _category = ContentCategory.links;
-    } else {
-      final suggested = ai?.suggestedCategory?.trim().toLowerCase();
-      _category = (suggested == 'guides' &&
-              (ai?.categoryVersion ?? 0) >= 2)
-          ? ContentCategory.guides
-          : ContentCategory.video;
-    }
+    // Auto-remplissage de la catégorie : présélection unique (P10 L0c,
+    // [preselectionCategorie]), la même que les tableaux de Sentinelle.
+    _modOuvert = context.read<StoreController>().categorieModOuverte;
+    final preselection = preselectionCategorie(
+      ai,
+      estVideo: StoreController.isVideoPlatformUrl(widget.suggestion.url),
+      modOuvert: _modOuvert,
+    );
+    _category = preselection.categorie;
+    _noteCategorie = preselection.note.texte;
   }
 
   @override
@@ -323,8 +329,14 @@ class _SuggestionReviewDialogState extends State<SuggestionReviewDialog> {
             const SizedBox(height: 12),
             DropdownButtonFormField<ContentCategory>(
               initialValue: _category,
-              decoration: const InputDecoration(labelText: 'Catégorie *'),
+              decoration: InputDecoration(
+                labelText: 'Catégorie *',
+                helperText: _noteCategorie.isEmpty
+                    ? null
+                    : 'Présélection : $_noteCategorie',
+              ),
               items: ContentCategory.values
+                  .where((c) => _modOuvert || c != ContentCategory.mods)
                   .map((c) => DropdownMenuItem(
                         value: c,
                         child: Row(children: [
@@ -334,7 +346,10 @@ class _SuggestionReviewDialogState extends State<SuggestionReviewDialog> {
                         ]),
                       ))
                   .toList(),
-              onChanged: (v) => setState(() => _category = v ?? _category),
+              onChanged: (v) => setState(() {
+                _category = v ?? _category;
+                _noteCategorie = '';
+              }),
             ),
             const SizedBox(height: 12),
             // 18/10 — langue enregistrée avec le contenu validé

@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:http/http.dart' as http;
 
+import '../domain/annuaire_lignes.dart';
+import '../domain/bots_plafonds.dart';
 import '../domain/ids.dart';
 import '../domain/jwt_payload.dart';
 import '../domain/models/admin_user_account.dart';
@@ -1039,7 +1041,14 @@ class SupabaseSync {
     }
   }
 
-  Future<Content> upsertContent(Content content) async {
+  /// [langueAdmin] (P10 L5, choix 1376 et 1424) : la langue a été changée
+  /// par l'admin → `video_language_source: admin` (la v98 n'écrit la langue
+  /// qu'avec elle) ; sinon aucune provenance. La clé `video_language` part
+  /// toujours (la v97 l'écrit telle quelle).
+  Future<Content> upsertContent(
+    Content content, {
+    bool langueAdmin = false,
+  }) async {
     final data = await _post('contents', {
       'id': content.id,
       'game_id': content.gameId,
@@ -1051,6 +1060,7 @@ class SupabaseSync {
       'validated': content.validated,
       'is_video': content.isVideo,
       'video_language': content.videoLanguage,
+      if (langueAdmin) 'video_language_source': 'admin',
     });
     // L'Edge Function renvoie la ligne Supabase brute (snake_case) → on
     // convertit en camelCase avant de la passer au modèle.
@@ -1098,6 +1108,7 @@ class SupabaseSync {
     bool isVideo = false,
     DateTime? publishedAt,
     String? videoLanguage,
+    String? videoLanguageSource,
   }) async {
     await _post('suggestions/accept', {
       'id': suggestionId,
@@ -1110,6 +1121,9 @@ class SupabaseSync {
       // transmet la langue détectée de la page web. L'EF v46 l'insère dans
       // contents.video_language. Les vidéos YouTube ne l'envoient pas (null).
       'video_language': ?videoLanguage,
+      // P10 L5 (choix 1423) : provenance de la langue (whisper, analyse ou
+      // admin ; absente = inconnue). Ignorée par la v97.
+      'video_language_source': ?videoLanguageSource,
     });
   }
 
@@ -1122,7 +1136,7 @@ class SupabaseSync {
   /// [acceptSuggestion] + N resyncs complets par 1 appel par chunk de 100.
   ///
   /// [items] : une map par suggestion avec les clés `id`, `game_id`,
-  /// `category` ('video'|'guides'|'links'), `title_admin`, `is_video`,
+  /// `category` ('video'|'guides'|'mods'|'links'), `title_admin`, `is_video`,
   /// et optionnellement `published_at` (ISO) / `video_language`.
   ///
   /// Retourne la réponse EF : `{ok: [ids], skipped: [{id, reason}],
@@ -1441,55 +1455,62 @@ class SupabaseSync {
   }
 
   // ===========================================================================
-  // ANNUAIRE DE SITES (routes EF annuaire/* — plan Scruteur V3 §4.4, EF v85)
+  // ANNUAIRE DE SITES (routes annuaire-lignes/*)
   // ===========================================================================
-  // Répertoire des domaines découverts par le Scruteur (statuts : candidat,
-  // actif, ignore, bot_protected). Chargement LAZY STRICT côté store : aucun
-  // appel au démarrage ni à l'ouverture du menu — uniquement au clic sur le
-  // bouton « 📂 Annuaire » de l'en-tête Scruteur (exigence propriétaire).
-  // Les lignes sont retournées BRUTES (snake_case) : id, root_domain, status,
-  // trust_tier, tags[], langs[], frequence, search_method,
-  // search_url_template, feed_url, feed_type, feed_langs[], sitemap_url,
-  // sample_url, jeux_detectes[], source, sentinelle_id, updated_at.
+  // Unités de l'annuaire tenues par le serveur. Le panneau n'envoie que
+  // l'unité (exacte, rendue par la liste) ou la saisie d'« Ajouter », et le
+  // geste ; le serveur fabrique la décision. Exceptions PROPAGÉES (401, 403,
+  // 404 d'un serveur pas encore à jour, 503…) : la vue de l'écran les traite.
 
-  /// Liste paginée de l'annuaire (route EF `annuaire/list`).
-  ///
-  /// [page] : index de la page (0-based) ; [pageSize] 50 recommandé (tri
-  /// serveur par `frequence` desc). [status] filtre optionnel
-  /// ('candidat' | 'actif' | 'ignore' | 'bot_protected').
-  ///
-  /// Retourne les lignes de la page + le total serveur (pagination). Les
-  /// exceptions sont PROPAGÉES (AdminAuthException incluse) : c'est le
-  /// StoreController qui gère (logout forcé / reportActionError).
-  Future<({List<Map<String, dynamic>> rows, int total})> fetchAnnuaire({
+  /// Page de la liste (`annuaire-lignes/list`) : corps `{page, pageSize}` plus
+  /// `etat` et `recherche` seulement s'ils sont donnés. `lignes` non liste ou
+  /// `total` non entier ≥ 0 → réponse illisible ; une ligne illisible est
+  /// sautée.
+  Future<({List<LigneAnnuaire> lignes, int total})> fetchAnnuaireLignes({
+    String? etat,
+    String? recherche,
     int page = 0,
-    int pageSize = 50,
-    String? status,
+    int pageSize = kAnnuairePageSize,
   }) async {
-    final Map<String, dynamic> data = await _post('annuaire/list', {
+    final Map<String, dynamic> data = await _post('annuaire-lignes/list', {
       'page': page,
       'pageSize': pageSize,
-      // Élément null-aware : omis quand status est null (= tous statuts).
-      'status': ?status,
+      'etat': ?etat,
+      'recherche': ?recherche,
     });
-    final List<dynamic> rows = data['rows'] as List? ?? [];
+    final Object? lignes = data['lignes'];
+    final Object? total = data['total'];
+    if (lignes is! List || total is! num || total < 0 || total != total.truncate()) {
+      throw _unreadable();
+    }
     return (
-      rows: rows.whereType<Map<String, dynamic>>().toList(),
-      total: (data['total'] as num?)?.toInt() ?? rows.length,
+      lignes: lignes.map(LigneAnnuaire.fromJson).whereType<LigneAnnuaire>().toList(),
+      total: total.toInt(),
     );
   }
 
-  /// Crée ou met à jour une entrée de l'annuaire (route EF
-  /// `annuaire/upsert`). Clé métier : `root_domain`. Seuls les champs
-  /// présents dans [body] sont modifiés (le serveur conserve la valeur
-  /// existante des colonnes absentes) : status, trust_tier, tags[], langs[],
-  /// search_method, feed_url, source ('auto' | 'manuel')…
-  Future<void> upsertAnnuaire(Map<String, dynamic> body) =>
-      _post('annuaire/upsert', body);
+  Future<ReponseGesteAnnuaire> _gesteAnnuaire(
+    String route,
+    Map<String, dynamic> body,
+  ) async {
+    final PostResult r = await _postWithMeta(route, body);
+    return ReponseGesteAnnuaire.fromJson(r.data, tentatives: r.attempts);
+  }
 
-  /// Supprime une entrée de l'annuaire (route EF `annuaire/delete`).
-  Future<void> deleteAnnuaireEntry(String id) =>
-      _post('annuaire/delete', {'id': id});
+  /// Décision humaine (`annuaire-lignes/decide`) : `{unite, etat}`, [etat]
+  /// parmi actif, a_verifier, ignore.
+  Future<ReponseGesteAnnuaire> decideAnnuaire(String unite, String etat) =>
+      _gesteAnnuaire('annuaire-lignes/decide', {'unite': unite, 'etat': etat});
+
+  /// Ajout (`annuaire-lignes/add`) : `{saisie}` envoyée telle quelle ; le
+  /// serveur calcule l'unité et la rend.
+  Future<ReponseGesteAnnuaire> addAnnuaire(String saisie) =>
+      _gesteAnnuaire('annuaire-lignes/add', {'saisie': saisie});
+
+  /// Suppression (`annuaire-lignes/delete`, compte principal seulement : 403
+  /// sinon) : `{unite}`.
+  Future<ReponseGesteAnnuaire> deleteAnnuaire(String unite) =>
+      _gesteAnnuaire('annuaire-lignes/delete', {'unite': unite});
 
   /// TOUS les comptes bannis, enrichis (route `profiles/banned-list` sans
   /// pagination, v95) : catégorie, origine, statut, événement du ban, ban
@@ -2163,6 +2184,22 @@ class SupabaseSync {
     return ModerationSettings.fromJson(data['settings']) ??
         (throw _unreadable());
   }
+
+  /// P10 L5 (§5.3, choix 1421) — plafonds du jour du compte des bots
+  /// (`moderation/bots-plafonds-get`, compte principal ; v98). 404 = v97.
+  Future<BotsPlafonds> fetchBotsPlafonds() async => BotsPlafonds.fromJson(
+    await _post('moderation/bots-plafonds-get', <String, dynamic>{}),
+  ) ?? (throw _unreadable());
+
+  /// Règle le plafond d'un [type] (`moderation/bots-plafonds-set`) ; rend
+  /// les plafonds relus par le serveur.
+  Future<BotsPlafonds> setBotPlafond(String type, int plafond) async =>
+      BotsPlafonds.fromJson(
+        await _post('moderation/bots-plafonds-set', <String, dynamic>{
+          'type': type,
+          'plafond': plafond,
+        }),
+      ) ?? (throw _unreadable());
 
   /// Aperçu (`apply: false`) ou purge (`apply: true`) des preuves de plus de
   /// [olderThanDays] jours (route `moderation/evidence-purge`, compte

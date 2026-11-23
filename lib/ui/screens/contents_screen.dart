@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart' as ul;
 
+import '../../core/auth/auth_controller.dart';
 import '../../core/i18n/app_languages.dart';
 import '../../core/i18n/language_chip.dart';
 import '../../core/theme/colors.dart';
@@ -23,15 +24,16 @@ class ContentsScreen extends StatefulWidget {
 
 class _ContentsScreenState extends State<ContentsScreen> {
   String? _gameFilter; // null = tous
-  /// Filtre catégorie : valeur stockée (`video`, `links`, `guides`), null =
-  /// toutes. §125 : les trois catégories séparées, dans l'ordre voulu par le
-  /// propriétaire (« Tous », « Vidéo », « Links », « Patch & MoD ») — avant,
-  /// « Vidéos & Guides » fusionnait vidéo et guides.
+  /// Filtre catégorie : valeur stockée (`video`, `links`, `guides`, `mods`),
+  /// null = toutes. §125 : ordre voulu par le propriétaire (« Tous »,
+  /// « Vidéo », « Links », « Patch & MoD ») ; P10 L0c : « Guide », « Links »,
+  /// « Patch », puis « MoD » (filtre de LECTURE : toujours proposé).
   String? _catFilter;
   static const List<ContentCategory> _categoryFilterOptions = [
     ContentCategory.video,
     ContentCategory.links,
     ContentCategory.guides,
+    ContentCategory.mods,
   ];
   /// Filtre langue multi-sélection : codes MAJUSCULES actifs.
   /// Vide = toutes les langues (sauf cas « Sans langue » ci-dessous).
@@ -63,6 +65,7 @@ class _ContentsScreenState extends State<ContentsScreen> {
   @override
   Widget build(BuildContext context) {
     final StoreController store = context.watch<StoreController>();
+    final bool isOwner = context.watch<AuthController>().isOwner;
 
     List<Content> list = store.contents.where((c) => c.validated).toList();
 
@@ -123,6 +126,23 @@ class _ContentsScreenState extends State<ContentsScreen> {
               ),
             ],
           ),
+          // P10 L0c : interrupteur « Catégorie MoD ouverte » (compte
+          // principal ; propre à ce navigateur ; éteint par défaut, allumé
+          // en B4b quand le serveur accepte `mods`).
+          if (isOwner)
+            SwitchListTile(
+              key: const ValueKey<String>('categorie_mod_ouverte'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Catégorie MoD ouverte'),
+              subtitle: const Text(
+                'Éteint : MoD n\'est pas proposé à l\'écriture, un MoD '
+                'proposé est enregistré en Patch (« MoD plus tard »). À '
+                'allumer seulement quand le serveur accepte MoD (B4b), dans '
+                'chaque navigateur.',
+              ),
+              value: store.categorieModOuverte,
+              onChanged: store.setCategorieModOuverte,
+            ),
           const SizedBox(height: 16),
           // Barre de recherche
           TextField(
@@ -159,7 +179,7 @@ class _ContentsScreenState extends State<ContentsScreen> {
                 }),
               ),
               // Libellés = ceux de ContentCategory (une seule source) :
-              // « Tous », « Vidéo », « Links », « Patch & MoD ».
+              // « Tous », « Guide », « Links », « Patch », « MoD ».
               _FilterChip(
                 label: 'Catégorie',
                 value: _categoryFilterOptions
@@ -759,6 +779,35 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
     super.dispose();
   }
 
+  /// P10 L0c : catégories des listes d'écriture — MoD seulement si
+  /// l'interrupteur « Catégorie MoD ouverte » est allumé, ou si c'est déjà la
+  /// catégorie du contenu modifié.
+  List<ContentCategory> _categoriesProposees(StoreController store) => [
+    for (final ContentCategory c in ContentCategory.values)
+      if (c != ContentCategory.mods ||
+          store.categorieModOuverte ||
+          widget.content?.category == ContentCategory.mods)
+        c,
+  ];
+
+  /// Langue de la vidéo (12 langues + « Aucune » = null) : ajout et
+  /// modification.
+  Widget _langueField() => DropdownButtonFormField<String>(
+        key: const Key('content-langue'),
+        initialValue: _videoLanguage,
+        decoration: const InputDecoration(labelText: 'Langue vidéo'),
+        items: [
+          const DropdownMenuItem<String>(value: null, child: Text('Aucune')),
+          ...kSupportedLanguages.map(
+            (lang) => DropdownMenuItem<String>(
+              value: lang.code,
+              child: Text('${lang.flag} ${lang.label} (${lang.code})'),
+            ),
+          ),
+        ],
+        onChanged: (v) => setState(() => _videoLanguage = v),
+      );
+
   void _save() {
     final StoreController store = context.read<StoreController>();
     final String url = _url.text.trim();
@@ -771,6 +820,7 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
         url: url,
         titleAdmin: _title.text,
         imageUrl: _image.text,
+        videoLanguage: _videoLanguage,
       );
     } else {
       // Édition : met à jour le titre, l'URL, le jeu et la catégorie.
@@ -811,7 +861,7 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
     return AlertDialog(
       title: Text(edit
           ? 'Modifier le contenu'
-          : 'Ajouter un contenu (Vidéo, Links, Patch & MoD)'),
+          : 'Ajouter un contenu (Guide, Patch, MoD, Links)'),
       content: SizedBox(
         width: 460,
         child: Column(
@@ -845,7 +895,7 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
               DropdownButtonFormField<ContentCategory>(
                 initialValue: _category,
                 decoration: const InputDecoration(labelText: 'Catégorie'),
-                items: ContentCategory.values
+                items: _categoriesProposees(store)
                     .map((c) => DropdownMenuItem(
                           value: c,
                           child: Row(children: [
@@ -941,25 +991,7 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
                 onChanged: (v) => setState(() => _gameId = v),
               ),
               const SizedBox(height: 12),
-              // Langue de la vidéo (12 langues + Aucune).
-              DropdownButtonFormField<String>(
-                initialValue: _videoLanguage,
-                decoration: const InputDecoration(labelText: 'Langue vidéo'),
-                items: [
-                  // Option « Aucune » = null (langue non définie).
-                  const DropdownMenuItem<String>(
-                    value: null,
-                    child: Text('Aucune'),
-                  ),
-                  ...kSupportedLanguages.map(
-                    (lang) => DropdownMenuItem<String>(
-                      value: lang.code,
-                      child: Text('${lang.flag} ${lang.label} (${lang.code})'),
-                    ),
-                  ),
-                ],
-                onChanged: (v) => setState(() => _videoLanguage = v),
-              ),
+              _langueField(),
             ] else ...[
               DropdownButtonFormField<String>(
                 initialValue: _gameId,
@@ -976,7 +1008,7 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
               DropdownButtonFormField<ContentCategory>(
                 initialValue: _category,
                 decoration: const InputDecoration(labelText: 'Catégorie *'),
-                items: ContentCategory.values
+                items: _categoriesProposees(store)
                     .map((c) => DropdownMenuItem(
                           value: c,
                           child: Row(children: [
@@ -1009,6 +1041,9 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
                     labelText: 'URL image d\'aperçu (optionnel)',
                     helperText: 'Sinon, extraction auto pour YouTube'),
               ),
+              // P10 L5 (choix 1424) : langue à l'ajout manuel.
+              const SizedBox(height: 12),
+              _langueField(),
             ],
           ],
         ),

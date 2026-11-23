@@ -4,9 +4,12 @@ import 'package:url_launcher/url_launcher.dart' as ul;
 
 import '../../core/i18n/app_languages.dart';
 import '../../core/theme/colors.dart';
+import '../../domain/categorie_preselection.dart';
 import '../../domain/langue_insertion.dart';
+import '../../domain/models/category.dart';
 import '../../domain/models/game.dart';
 import '../../domain/models/suggestion.dart';
+import '../../domain/sentinelle_sections.dart' show validableEnLot;
 import '../../state/store_controller.dart';
 import '../widgets/admin_data_table.dart';
 import '../widgets/confirm_dialog.dart';
@@ -92,6 +95,10 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
   int _batchRejectDone = 0;
   int _batchRejectTotal = 0;
 
+  /// 21/11/2026 : le rejet en lot en cours vient de « Supprimer sélection »
+  /// de « Attente 2ème passe » (progression dans SON en-tête).
+  bool _rejectingAwaiting = false;
+
   /// IDs des suggestions sélectionnées (section À vérifier).
   final Set<String> _toVerifySelected = <String>{};
 
@@ -114,7 +121,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
   /// Catégories modifiées par l'admin dans la colonne « Catégorie »
   /// (section 99% sûr).
   /// Key = ID de suggestion, value = catégorie choisie dans le dropdown
-  /// ('video' | 'guides' | 'links'). Absent de la map = l'admin n'a pas
+  /// ('video' | 'guides' | 'mods' | 'links'). Absent de la map = l'admin n'a pas
   /// changé la présélection intelligente (voir [_smartCategoryFor]).
   final Map<String, String> _editedCategories = <String, String>{};
 
@@ -222,7 +229,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
 
   /// Catégories modifiées par l'admin dans la colonne « Catégorie »
   /// (section « Jeux à créer »). Key = ID de suggestion, value =
-  /// 'video' | 'guides' | 'links'. Absent de la map = présélection
+  /// 'video' | 'guides' | 'mods' | 'links'. Absent de la map = présélection
   /// intelligente (voir [_smartCategoryFor]).
   final Map<String, String> _gtcEditedCategories = <String, String>{};
 
@@ -440,7 +447,11 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
     for (final s in items) {
       final g = _editedGames[s.id];
       if (g != null && g.trim().isNotEmpty) gameOverrides[s.id] = g;
-      categoryOverrides[s.id] = _smartCategoryFor(s, _editedCategories[s.id]);
+      categoryOverrides[s.id] = _smartCategoryFor(
+        s,
+        _editedCategories[s.id],
+        modOuvert: store.categorieModOuverte,
+      );
       final t = _editedTitles[s.id];
       if (t != null && t.trim().isNotEmpty) titleOverrides[s.id] = t;
       if (_isAliasCandidateChecked(s)) aliasCandidateCheckedIds.add(s.id);
@@ -501,12 +512,20 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
   /// progression « X / N » (tableau figé). À la fin (quel que soit le
   /// résultat) : la sélection est vidée ; les lignes en échec ont été
   /// restaurées par le store (rollback partiel) et restent visibles.
-  Future<void> _runRejectBatch(List<Suggestion> items) async {
-    if (items.isEmpty || _batchRejecting) return;
+  ///
+  /// 21/11/2026 : [awaiting] = lot lancé depuis « Attente 2ème passe » (même
+  /// route, même effet : status 'rejected', lien gardé dans l'anti-doublons) ;
+  /// c'est alors SA sélection qui est vidée.
+  Future<void> _runRejectBatch(
+    List<Suggestion> items, {
+    bool awaiting = false,
+  }) async {
+    if (items.isEmpty || _batchRejecting || _batchValidating) return;
     final store = context.read<StoreController>();
 
     setState(() {
       _batchRejecting = true;
+      _rejectingAwaiting = awaiting;
       _batchRejectDone = 0;
       _batchRejectTotal = items.length;
     });
@@ -530,9 +549,10 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
         final remaining = store.sentinelleToVerify.map((s) => s.id).toSet();
         setState(() {
           _batchRejecting = false;
+          _rejectingAwaiting = false;
           _batchRejectDone = 0;
           _batchRejectTotal = 0;
-          _toVerifySelected.clear();
+          (awaiting ? _awaitingSelected : _toVerifySelected).clear();
           _toVerifyEditedTitles.removeWhere(
             (id, _) => !remaining.contains(id),
           );
@@ -559,8 +579,9 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
     ),
   );
 
-  /// Progression « Validation en cours… X / N » d'un lot.
-  Widget _batchProgress(Color color) => Row(
+  /// Progression « Validation en cours… X / N » d'un lot (« Suppression en
+  /// cours… » pour un rejet en lot, [reject]).
+  Widget _batchProgress(Color color, {bool reject = false}) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
       SizedBox(
@@ -570,7 +591,9 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
       ),
       const SizedBox(width: 8),
       Text(
-        'Validation en cours… $_batchDone / $_batchTotal',
+        reject
+            ? 'Suppression en cours… $_batchRejectDone / $_batchRejectTotal'
+            : 'Validation en cours… $_batchDone / $_batchTotal',
         style: TextStyle(fontSize: 12, color: color),
       ),
     ],
@@ -585,16 +608,29 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
     final bool awaiting = section == _ValidateSection.awaiting;
     final Color color = awaiting ? AppColors.categoryLink : AppColors.neonGreen;
     final bool batchHere = _batchValidating && _batchSection == section;
+    final bool rejectHere = awaiting && _batchRejecting && _rejectingAwaiting;
     if (items.isEmpty) {
       // Relecture (F5) : le lot retire ses lignes tout de suite (retrait
       // optimiste) — la section peut se vider, la progression reste.
-      return <Widget>[if (batchHere) _batchProgress(color)];
+      return <Widget>[
+        if (batchHere) _batchProgress(color),
+        if (rejectHere) _batchProgress(color, reject: true),
+      ];
     }
     final bool all = _allSelected(selection, items);
     final int selectedCount = items
         .where((s) => selection.contains(s.id))
         .length;
     final String what = awaiting ? '« Attente 2ème passe »' : '"99% sûr"';
+    // P10 L5 (choix 1425) : le lot ne prend que les lignes validables.
+    final int validables = items.where(validableEnLot).length;
+    final int selectedValidables = items
+        .where((s) => selection.contains(s.id) && validableEnLot(s))
+        .length;
+    String resteNote(int n, int total) => n == total
+        ? ''
+        : ' ${total - n} ligne(s) resteront (non recommandée, jeu à créer ou '
+            'jeu non vérifié) : à valider une par une.';
     // Relecture (F2) : une phrase à part, en fin de message.
     final String howNote = awaiting
         ? ' Elles n\'attendront pas la 2e passe de Sentinelle.'
@@ -636,13 +672,14 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
             onPressed: () => showDialog<void>(
               context: context,
               builder: (_) => ConfirmDialog(
-                title: 'Valider $selectedCount suggestion(s) ?',
+                title: 'Valider $selectedValidables suggestion(s) ?',
                 message:
-                    'Les $selectedCount suggestion(s) sélectionnée(s) '
+                    'Les $selectedValidables suggestion(s) sélectionnée(s) '
                     'seront implémentées automatiquement avec le jeu '
                     'choisi dans la colonne « Jeu IA » et la catégorie '
                     'choisie dans la colonne « Catégorie » (ou leurs '
-                    'valeurs intelligentes par défaut).$howNote',
+                    'valeurs intelligentes par défaut).$howNote'
+                    '${resteNote(selectedValidables, selectedCount)}',
                 confirmLabel: 'Valider la sélection',
                 onConfirm: () => _validateSelected(section, items),
               ),
@@ -655,10 +692,45 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
             ),
           ),
         ),
+      // 21/11/2026 (demande du propriétaire) : supprimer la sélection de
+      // « Attente 2ème passe » — même rejet en lot que « À vérifier ».
+      if (awaiting &&
+          selectedCount > 0 &&
+          !_batchValidating &&
+          !_batchRejecting)
+        Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: FilledButton.icon(
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => ConfirmDialog(
+                title: 'Supprimer $selectedCount suggestion(s) ?',
+                message:
+                    'Les $selectedCount suggestion(s) sélectionnée(s) seront '
+                    'rejetées : elles quittent le panneau et leur lien reste '
+                    'dans l\'anti-doublons (Vision ne les reproposera pas).',
+                confirmLabel: 'Supprimer la sélection',
+                destructive: true,
+                onConfirm: () => _runRejectBatch(
+                  items.where((s) => selection.contains(s.id)).toList(),
+                  awaiting: true,
+                ),
+              ),
+            ),
+            icon: const Icon(Icons.delete_outline_rounded, size: 16),
+            label: Text('Supprimer sélection ($selectedCount)'),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.categoryVideo,
+              foregroundColor: Colors.white,
+            ),
+          ),
+        ),
       // Bouton : tout valider (remplacé par la progression « X / N » dans
       // la section qui a lancé le lot).
       if (batchHere)
         _batchProgress(color)
+      else if (rejectHere)
+        _batchProgress(color, reject: true)
       else
         FilledButton.icon(
           // Désactivé pendant un lot (rejet, ou validation de l'autre
@@ -668,13 +740,14 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
               : () => showDialog<void>(
                   context: context,
                   builder: (_) => ConfirmDialog(
-                    title: 'Valider toutes les suggestions (${items.length}) ?',
+                    title: 'Valider toutes les suggestions ($validables) ?',
                     message:
-                        'Les ${items.length} suggestions $what seront '
+                        'Les $validables suggestions $what seront '
                         'implémentées automatiquement avec le jeu choisi '
                         'dans la colonne « Jeu IA » et la catégorie choisie '
                         'dans la colonne « Catégorie » (ou leurs valeurs '
-                        'intelligentes par défaut).$howNote',
+                        'intelligentes par défaut).$howNote'
+                        '${resteNote(validables, items.length)}',
                     confirmLabel: 'Tout valider',
                     onConfirm: () => _validateAll(section, items),
                   ),
@@ -968,7 +1041,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                 // Bouton : tout supprimer (rejet EN LOT, 28/08/2026) —
                 // remplacé par la progression « X / N » pendant l'opération,
                 // désactivé pendant une validation en lot (tableau figé).
-                if (_batchRejecting)
+                if (_batchRejecting && !_rejectingAwaiting)
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -992,7 +1065,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                   )
                 else
                   FilledButton.icon(
-                    onPressed: _batchValidating
+                    onPressed: _batchValidating || _batchRejecting
                         ? null
                         : () => showDialog<void>(
                             context: context,
@@ -1113,6 +1186,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                                       s.id: _smartCategoryFor(
                                         s,
                                         _gtcEditedCategories[s.id],
+                                        modOuvert: _modOuvert(context),
                                       ),
                                   },
                                   titleOverrides: _gtcEditedTitles,
@@ -1203,6 +1277,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                                   s.id: _smartCategoryFor(
                                     s,
                                     _gtcEditedCategories[s.id],
+                                    modOuvert: _modOuvert(context),
                                   ),
                               },
                               titleOverrides: _gtcEditedTitles,
@@ -1420,7 +1495,7 @@ class _TrustedTable extends StatefulWidget {
   final void Function(String suggestionId, String game) onGameChanged;
 
   /// Catégories modifiées par l'admin dans la colonne « Catégorie »
-  /// (key = suggestion ID, value = 'video' | 'guides' | 'links'). Voir
+  /// (key = suggestion ID, value = 'video' | 'guides' | 'mods' | 'links'). Voir
   /// [_editedCategories] dans [_SentinelleScreenState], qui reste la source
   /// de vérité pour que « 1 clic », « Valider sélection » et « Tout valider »
   /// voient les mêmes valeurs.
@@ -1823,17 +1898,23 @@ class _TrustedTableState extends State<_TrustedTable> {
   /// remontée via [widget.onCategoryChanged] puis utilisée à la validation
   /// ([StoreController.acceptOneClick], paramètre `categoryOverride`).
   Widget _buildCategorySelector(BuildContext context, Suggestion s) {
-    const options = <String>['video', 'guides', 'links'];
+    final bool modOuvert = _modOuvert(context);
+    final options = _categoryOptions(modOuvert);
     final edited = widget.editedCategories[s.id];
-    final current = _smartCategoryFor(s, edited);
+    final current = _smartCategoryFor(s, edited, modOuvert: modOuvert);
+    // Note de la présélection (« à vérifier », « MoD plus tard ») tant que
+    // l'admin n'a rien choisi.
+    final String note = options.contains(edited)
+        ? ''
+        : _preselection(s, modOuvert).note.texte;
     final muted = Theme.of(context).textTheme.bodySmall?.color;
 
     return Tooltip(
       message:
-          'Catégorie d\'insertion : « ${_categoryLabel(current)} » — '
-          'modifiable avant validation. Présélection : page web → Links ; '
-          'vidéo (YouTube, bilibili, RUTUBE) → Vidéo, ou Patch & MoD si '
-          'l\'IA l\'y a classée.',
+          'Catégorie d\'insertion : « ${_categoryLabel(current)} »'
+          '${note.isEmpty ? '' : ' ($note)'} — modifiable avant validation. '
+          'Présélection : page web → Links ; vidéo (YouTube, bilibili, '
+          'RUTUBE) → Guide, ou Patch / MoD si l\'IA l\'y a classée.',
       showDuration: const Duration(seconds: 6),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
@@ -1852,7 +1933,9 @@ class _TrustedTableState extends State<_TrustedTable> {
                 (category) => DropdownMenuItem<String>(
                   value: category,
                   child: Text(
-                    _categoryLabel(category),
+                    category == current && note.isNotEmpty
+                        ? '${_categoryLabel(category)} · $note'
+                        : _categoryLabel(category),
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 12),
                   ),
@@ -2083,6 +2166,7 @@ class _TrustedTableState extends State<_TrustedTable> {
                       categoryOverride: _smartCategoryFor(
                         s,
                         widget.editedCategories[s.id],
+                        modOuvert: _modOuvert(context),
                       ),
                       titleOverride: titleController.text,
                       // D3.4 — l'alias candidat n'est créé QUE si la case
@@ -2959,30 +3043,50 @@ Widget _titleCell(BuildContext context, Suggestion s) {
 /// dropdown et pour le `categoryOverride` passé à
 /// [StoreController.acceptOneClick] : la catégorie vue par l'admin est
 /// exactement celle qui sera insérée, même sans modification manuelle.
-String _smartCategoryFor(Suggestion s, [String? editedCategory]) {
-  const options = <String>['video', 'guides', 'links'];
-  if (editedCategory != null && options.contains(editedCategory)) {
-    return editedCategory;
+///
+/// P10 L0c : la présélection est celle de [preselectionCategorie] (une seule
+/// fonction pour les tableaux, le dialogue de revue et le contrôleur) ; MoD
+/// n'est proposé que si l'interrupteur « Catégorie MoD ouverte » est allumé
+/// ([modOuvert]) — sinon un choix MoD gardé est ignoré.
+String _smartCategoryFor(
+  Suggestion s,
+  String? editedCategory, {
+  required bool modOuvert,
+}) {
+  if (_categoryOptions(modOuvert).contains(editedCategory)) {
+    return editedCategory!;
   }
-  // §123 : page web → links ; vidéo (YouTube, bilibili, RUTUBE, Twitch) →
-  // video, ou guides (« Patch & MoD ») si une analyse §123+ l'y a classée
-  // (avant §123, « guides » sur une vidéo = guide écrit, souvent bilibili
-  // mal attribué).
-  if (!StoreController.isVideoPlatformUrl(s.url)) return 'links';
-  final ai = s.aiRecommendation;
-  final suggested = ai?.suggestedCategory?.trim().toLowerCase();
-  final patchMod = (suggested == 'guides' || suggested == 'guide') &&
-      (ai?.categoryVersion ?? 0) >= 2;
-  return patchMod ? 'guides' : 'video';
+  return _preselection(s, modOuvert).categorie.name;
 }
 
-/// §123 : libellé affiché d'une catégorie (valeur stockée → écran).
-String _categoryLabel(String category) => switch (category) {
-      'video' => 'Vidéo',
-      'guides' => 'Patch & MoD',
-      'links' => 'Links',
-      _ => category,
-    };
+/// Présélection de la ligne [s] (P10 L0c).
+({ContentCategory categorie, NotePreselection note}) _preselection(
+  Suggestion s,
+  bool modOuvert,
+) => preselectionCategorie(
+  s.aiRecommendation,
+  estVideo: StoreController.isVideoPlatformUrl(s.url),
+  modOuvert: modOuvert,
+);
+
+/// Valeurs proposées par les colonnes « Catégorie » (MoD si ouvert).
+List<String> _categoryOptions(bool modOuvert) => <String>[
+  for (final ContentCategory c in ContentCategory.values)
+    if (modOuvert || c != ContentCategory.mods) c.name,
+];
+
+/// Interrupteur « Catégorie MoD ouverte » du contrôleur.
+bool _modOuvert(BuildContext context) =>
+    context.read<StoreController>().categorieModOuverte;
+
+/// Libellé affiché d'une catégorie (valeur stockée → écran), celui de
+/// [ContentCategory] (D10 : « Guide », « Patch », « MoD », « Links »).
+String _categoryLabel(String category) =>
+    ContentCategory.values
+        .where((ContentCategory c) => c.name == category)
+        .firstOrNull
+        ?.label ??
+    category;
 
 String _formatViews(int? views) {
   if (views == null) return '—';
@@ -3041,7 +3145,7 @@ class _GamesToCreateTable extends StatefulWidget {
   final void Function(String suggestionId, String? code) onLangueChanged;
 
   /// Catégories modifiées par l'admin (key = suggestion ID, value =
-  /// 'video' | 'guides' | 'links'). Source de vérité :
+  /// 'video' | 'guides' | 'mods' | 'links'). Source de vérité :
   /// [_SentinelleScreenState._gtcEditedCategories].
   final Map<String, String> editedCategories;
 
@@ -3194,17 +3298,23 @@ class _GamesToCreateTableState extends State<_GamesToCreateTable> {
   /// section « 99% sûr » : la catégorie affichée est exactement celle qui
   /// sera insérée à la validation.
   Widget _buildCategorySelector(BuildContext context, Suggestion s) {
-    const options = <String>['video', 'guides', 'links'];
+    final bool modOuvert = _modOuvert(context);
+    final options = _categoryOptions(modOuvert);
     final edited = widget.editedCategories[s.id];
-    final current = _smartCategoryFor(s, edited);
+    final current = _smartCategoryFor(s, edited, modOuvert: modOuvert);
+    // Note de la présélection (« à vérifier », « MoD plus tard ») tant que
+    // l'admin n'a rien choisi.
+    final String note = options.contains(edited)
+        ? ''
+        : _preselection(s, modOuvert).note.texte;
     final muted = Theme.of(context).textTheme.bodySmall?.color;
 
     return Tooltip(
       message:
-          'Catégorie d\'insertion : « ${_categoryLabel(current)} » — '
-          'modifiable avant validation. Présélection : page web → Links ; '
-          'vidéo (YouTube, bilibili, RUTUBE) → Vidéo, ou Patch & MoD si '
-          'l\'IA l\'y a classée.',
+          'Catégorie d\'insertion : « ${_categoryLabel(current)} »'
+          '${note.isEmpty ? '' : ' ($note)'} — modifiable avant validation. '
+          'Présélection : page web → Links ; vidéo (YouTube, bilibili, '
+          'RUTUBE) → Guide, ou Patch / MoD si l\'IA l\'y a classée.',
       showDuration: const Duration(seconds: 6),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
@@ -3223,7 +3333,9 @@ class _GamesToCreateTableState extends State<_GamesToCreateTable> {
                 (category) => DropdownMenuItem<String>(
                   value: category,
                   child: Text(
-                    _categoryLabel(category),
+                    category == current && note.isNotEmpty
+                        ? '${_categoryLabel(category)} · $note'
+                        : _categoryLabel(category),
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 12),
                   ),
@@ -3393,6 +3505,7 @@ class _GamesToCreateTableState extends State<_GamesToCreateTable> {
                       categoryOverride: _smartCategoryFor(
                         s,
                         widget.editedCategories[s.id],
+                        modOuvert: _modOuvert(context),
                       ),
                       titleOverride: titleController.text,
                       // 18/10 — langue effective (choix, sinon proposition).

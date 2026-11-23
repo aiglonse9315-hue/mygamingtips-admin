@@ -39,3 +39,23 @@ String? langueInsertion({
   String? choix,
   String? proposee,
 }) => langueDes12(choisie ? choix : proposee);
+
+/// P10 L5 (choix 1181 et 1423) — provenances de la langue envoyées au
+/// serveur (`video_language_source`, migration 0109).
+const String kProvenanceAdmin = 'admin';
+const String kProvenanceWhisper = 'whisper';
+const String kProvenanceAnalyse = 'analyse';
+
+/// Provenance de la langue [envoyee] à la validation : `admin` si elle
+/// diffère de la langue [proposee] (« Aucune » comprise, point (c)) ;
+/// sinon [provenanceProposee] (null s'il n'y a ni langue ni proposition :
+/// clé absente). Les deux langues passent par [langueDes12].
+String? provenanceDeLaLangue({
+  String? envoyee,
+  String? proposee,
+  String? provenanceProposee,
+}) {
+  final String? proposeeDes12 = langueDes12(proposee);
+  if (langueDes12(envoyee) != proposeeDes12) return kProvenanceAdmin;
+  return proposeeDes12 == null ? null : provenanceProposee;
+}

@@ -106,6 +106,9 @@ Store _storeWithContentsCursor() {
     DateTime.now().toUtc(),
   );
   store.markContentsComplete();
+  // Panneau déjà à quatre catégories (P10 L0c) : pas d'invalidation des
+  // caches au démarrage.
+  browserLocalStorage['mgt_admin_categories_v'] = '4';
   return store;
 }
 

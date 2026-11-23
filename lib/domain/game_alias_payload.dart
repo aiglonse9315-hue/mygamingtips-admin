@@ -88,6 +88,47 @@ GameAliasMerge mergeGameAliases(
   );
 }
 
+/// P10 L5 (Z10-74, choix 1427) — liste que le dialogue Alias enregistre :
+/// celle RELUE du serveur [serveur], moins les alias retirés depuis
+/// l'ouverture ([charges] absents de [courants]), plus les ajoutés (clé
+/// absente de [charges]). Comparaison par la clé ([TitleCleaning.aliasKey]) :
+/// un alias déjà envoyé se retire seul, ceux envoyés entre-temps (Vision2)
+/// restent ([gardes] les compte), un alias effacé ailleurs ne revient pas ;
+/// une écriture changée ici (« Pubg » → « PUBG », même clé) l'emporte.
+({List<String> aliases, int gardes}) fusionnerAlias({
+  required List<String> charges,
+  required List<String> courants,
+  required List<String> serveur,
+}) {
+  String cle(String a) => TitleCleaning.aliasKey(a.trim());
+  final Map<String, String> chargeeParCle = <String, String>{
+    for (final String a in charges) cle(a): a.trim(),
+  };
+  final Map<String, String> courantParCle = <String, String>{
+    for (final String a in courants) cle(a): a.trim(),
+  };
+  final List<String> aliases = <String>[];
+  final Set<String> vues = <String>{};
+  var gardes = 0;
+  for (final String a in serveur) {
+    final String k = cle(a);
+    final bool retiree =
+        chargeeParCle.containsKey(k) && !courantParCle.containsKey(k);
+    if (retiree || !vues.add(k)) continue;
+    final String? courant = courantParCle[k];
+    // Relecture L5 (CRIT-2) : écriture changée ici → la forme courante.
+    aliases.add(courant != null && courant != chargeeParCle[k] ? courant : a);
+    if (!chargeeParCle.containsKey(k)) gardes++;
+  }
+  for (final String a in courants) {
+    final String k = cle(a);
+    // Seuls les vrais ajouts : un alias chargé puis effacé ailleurs ne
+    // revient pas.
+    if (!chargeeParCle.containsKey(k) && vues.add(k)) aliases.add(a);
+  }
+  return (aliases: aliases, gardes: gardes);
+}
+
 /// Motif du refus d'un alias sans lettre (dialogue Alias, avertissements).
 const String kAliasNeedsLetter =
     'un alias doit contenir au moins une lettre (un nombre ou des signes '

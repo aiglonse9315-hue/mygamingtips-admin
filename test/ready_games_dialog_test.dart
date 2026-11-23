@@ -18,7 +18,8 @@ ReadyGame _game(int i, {int total = 12, int distinct = 12}) => ReadyGame(
   name: 'Jeu $i',
   validatedTotal: total,
   video: 6,
-  guides: 4,
+  guides: 3,
+  mods: 1,
   links: 2,
   distinctUrls: distinct,
 );
@@ -86,7 +87,11 @@ void main() {
       find.text('Jeux prêts à activer (seuil : 10 contenus validés)'),
       findsOneWidget,
     );
-    expect(find.text('Jeu 1 — 12 contenus (V 6 · G 4 · L 2)'), findsOneWidget);
+    // P10 L0c (D10) : Guide, Patch, MoD, Links.
+    expect(
+      find.text('Jeu 1 — 12 contenus (G 6 · P 3 · M 1 · L 2)'),
+      findsOneWidget,
+    );
     for (final String id in <String>['g1', 'g2', 'g3']) {
       expect(_checked(tester, id), isTrue, reason: id);
     }
