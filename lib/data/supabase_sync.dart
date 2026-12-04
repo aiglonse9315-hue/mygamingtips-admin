@@ -125,8 +125,10 @@ typedef PostResult = ({Map<String, dynamic> data, int attempts});
 
 /// Synchronisation entre le panneau admin et Supabase.
 ///
-/// **Lectures catalogue** (`games`, `contents`, `contributor_stats`) : via
-/// l'API REST PostgREST (anon key suffit — données publiques par design).
+/// **Lectures catalogue** (`games`, `contributor_stats`) : via l'API REST
+/// PostgREST (anon key suffit — données publiques par design). P10 B6a :
+/// `contents` (liste et compte) par la route `contents/list` de l'EF, au jeton
+/// admin.
 /// **Lectures sensibles** (`suggestions`, résolution email → UUID) et
 /// **écritures** : via l'Edge Function `admin-catalog` (service_role,
 /// protégée par jeton JWT admin émis par `admin-login`).
@@ -362,32 +364,34 @@ class SupabaseSync {
   /// [since] : curseur incrémental optionnel (ISO 8601) — ne retourne que les
   /// lignes `updated_at >= since` (migration 0056).
   ///
+  /// P10 B6a (choix 2033) : par la route de lecture de l'EF (v99,
+  /// `contents/list`, vue `panneau` : contenus validés, tri `published_at`
+  /// décroissant puis `id` — revue I-002 —, colonnes lues par
+  /// [Content.fromJson]) au jeton admin, et non plus par la clé publique, que
+  /// la règle de 0112 (B6b) restreint pour l'appli. Sans jeton admin
+  /// utilisable : [AdminAuthException] sans requête ([_postWithMeta]).
+  ///
   /// Retourne les modèles + le max `updated_at` de la page (curseur).
   Future<({List<Content> items, DateTime? maxUpdatedAt})> fetchContents({
     int page = 0,
     int pageSize = 1000,
     String? since,
   }) async {
-    final Uri uri = Uri.parse(
-      // Tiebreaker id.asc : published_at.desc seul n'est PAS déterministe
-      // (beaucoup de contenus partagent le même timestamp) → risque de lignes
-      // manquées/dupliquées entre pages (revue I-002).
-      '$supabaseUrl/rest/v1/contents?select=*&order=published_at.desc,id.asc'
-      '${since != null ? '&updated_at=gte.$since' : ''}'
-      '&limit=$pageSize&offset=${page * pageSize}',
-    );
-    final http.Response res = await _withRetry(
-      () => http.get(uri, headers: _anonHeaders).timeout(requestTimeout),
-    );
-    if (res.statusCode != 200) {
-      throw Exception('fetchContents échec ${res.statusCode}: ${res.body}');
+    final Map<String, dynamic> data = await _post('contents/list', {
+      'vue': 'panneau',
+      'page': page,
+      'pageSize': pageSize,
+      'maj_depuis': ?since,
+    });
+    final Object? lignes = data['lignes'];
+    if (lignes is! List || lignes.any((Object? r) => r is! Map<String, dynamic>)) {
+      throw _unreadable();
     }
-    final List<dynamic> rows = jsonDecode(res.body) as List<dynamic>;
     return (
-      items: rows
+      items: lignes
           .map((r) => Content.fromJson(_camelRow(r as Map<String, dynamic>)))
           .toList(),
-      maxUpdatedAt: _maxUpdatedAt(rows),
+      maxUpdatedAt: _maxUpdatedAt(lignes),
     );
   }
 
@@ -398,7 +402,22 @@ class SupabaseSync {
   /// [filter] : filtre PostgREST optionnel (ex. `active=eq.true`).
   /// Retourne -1 si le comptage est indisponible (table protégée par RLS
   /// pour l'anon key, header absent, etc.).
+  ///
+  /// P10 B6a (choix 2033) : `contents` se compte par la route de l'EF (v99,
+  /// `contents/list`, vue `compte` : contenus validés) au jeton admin — sans
+  /// jeton admin utilisable, ou avec un filtre, -1 SANS requête.
   Future<int> fetchTableCount(String table, {String? filter}) async {
+    if (table == 'contents') {
+      if (filter != null || !hasUsableAdminToken) return -1;
+      try {
+        final Object? total = (await _post('contents/list', {
+          'vue': 'compte',
+        }))['total'];
+        return total is int && total >= 0 ? total : -1;
+      } catch (_) {
+        return -1;
+      }
+    }
     try {
       final Uri uri = Uri.parse(
         '$supabaseUrl/rest/v1/$table?select=*'

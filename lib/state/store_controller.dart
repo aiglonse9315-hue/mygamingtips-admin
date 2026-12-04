@@ -75,8 +75,9 @@ enum SyncDataset {
 /// localStorage via [Store]. Idéal pour les démos.
 ///
 /// **Mode production** (avec [SupabaseSync]) : les lectures viennent de
-/// Supabase (PostgREST, anon key), les écritures passent par l'Edge Function
-/// `admin-catalog` (service_role). Le localStorage sert de cache local.
+/// Supabase (PostgREST, anon key ; P10 B6a : les contenus par la route
+/// `contents/list` de l'EF, jeton admin), les écritures passent par l'Edge
+/// Function `admin-catalog` (service_role). Le localStorage sert de cache local.
 ///
 /// ## Stratégie de synchronisation (v2 — robuste)
 ///
@@ -107,13 +108,16 @@ class StoreController extends ChangeNotifier {
       onTokenRefreshed?.call(freshToken);
     };
     // En mode production, on précharge les données PUBLIQUES (PostgREST anon,
-    // pas besoin du token admin) : jeux + contenus. Les datasets sensibles
+    // pas besoin du token admin) : les jeux. Les datasets sensibles
     // (suggestions, abonnements, bannis — Edge Function, token requis) sont
     // chargés à la demande par chaque écran via ensureDatasets, et au login.
+    // P10 B6a (choix 2033) : les contenus aussi — lus par la route de l'EF
+    // (`contents/list`, jeton admin), ils viennent au login avec les datasets
+    // du dashboard ([dashboardDatasets]) ; avant la connexion, aucune lecture.
     if (sync != null) {
       // sync async sans bloquer l'init ; _reload() a déjà chargé le cache.
       syncFromSupabase(
-        datasets: const {SyncDataset.games, SyncDataset.contents},
+        datasets: const {SyncDataset.games},
       ).catchError((Object e) {
         debugPrint('syncFromSupabase initial échec: $e');
       });
@@ -4798,8 +4802,9 @@ class StoreController extends ChangeNotifier {
   /// servir aux synchros incrémentales suivantes de la session.
   bool _contentsCompleteThisSession = false;
 
-  /// Dataset `contents` : full (count HEAD + pages ∥) ou incrémental
-  /// (`updated_at >= curseur`, upsert par id + retraits via cache_ops).
+  /// Dataset `contents` : full (compte + pages ∥) ou incrémental
+  /// (`updated_at >= curseur`, upsert par id + retraits via cache_ops) ; P10
+  /// B6a : compte et pages par la route `contents/list` de l'EF (jeton admin).
   /// L'incrémental n'est permis que si la liste locale est COMPLÈTE : synchro
   /// complète faite dans cette session, ou cache persisté complet (marqueur
   /// du [Store]). Sinon — catalogue trop gros pour le localStorage — le

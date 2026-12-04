@@ -42,8 +42,11 @@ bool Function(http.Request) _gated = _isPostgrest;
 
 http.Response _neutral(http.Request req) {
   final bool read = req.method == 'GET' || req.method == 'HEAD';
+  // P10 B6a (choix 2033) : la route de lecture des contenus (v99) rend une
+  // page vide et un compte nul.
+  final bool contenus = isRoute(req, 'contents/list');
   return http.Response(
-    read ? '[]' : '{}',
+    read ? '[]' : (contenus ? '{"ok":true,"lignes":[],"total":0}' : '{}'),
     200,
     headers: const <String, String>{
       'content-type': 'application/json; charset=utf-8',
@@ -224,8 +227,14 @@ void main() {
         );
         c.onAuthError = () => authErrors++;
         await _settle();
+        // P10 B6a (choix 2033) : ni la liste ni le compte des contenus
+        // (route `contents/list`, jeton admin) avant la connexion.
         expect(_catalogRoutes(), isEmpty);
-        expect(_seen, isNotEmpty); // jeux et contenus : PostgREST
+        expect(_seen, isNotEmpty); // jeux : PostgREST
+        expect(
+          _seen.where((http.Request r) => r.url.path.contains('contents')),
+          isEmpty,
+        );
         expect(authErrors, 0); // pas de « Session expirée » à l'ouverture
 
         c.updateAdminToken(testJwt());
@@ -233,6 +242,7 @@ void main() {
         expect(
           _catalogRoutes().toSet(),
           containsAll(<String>[
+            'contents/list',
             'cache-ops/list',
             'games/aliases/list-all',
             'suggestions/list',
@@ -274,8 +284,8 @@ void main() {
       final String jeton = testJwt();
       int authErrors = 0;
       await _run(() async {
-        // Les jeux traînent ; les contenus (incrémental) reviennent avant la
-        // 1re image, qui pousse le jeton restauré.
+        // Les jeux traînent ; la 1re image pousse le jeton restauré (P10
+        // B6a : les contenus, incrémentaux, ne partent qu'avec lui).
         _gated = _isGamesRead;
         _gate = Completer<void>();
         final StoreController c = StoreController(

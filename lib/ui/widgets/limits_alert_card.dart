@@ -7,7 +7,8 @@ import '../../state/store_controller.dart';
 /// Bandeau d'alerte de saturation des limites de listes (dashboard admin).
 ///
 /// Compte les lignes en base via HEAD `Prefer: count=exact` (0 ligne
-/// transférée) et compare aux gardes anti-boucle de la pagination du panneau
+/// transférée ; P10 B6a : les contenus par la route `contents/list` de l'EF,
+/// -1 sans jeton admin) et compare aux gardes anti-boucle de la pagination du panneau
 /// (appliquées quand le comptage exact échoue ou en synchro incrémentale) :
 ///   - Jeux actifs   → 1 000 000 (_kRunawayGuardItems du StoreController,
 ///                     relevée de 100 000 le 25/09/2026)

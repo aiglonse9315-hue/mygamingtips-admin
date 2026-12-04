@@ -114,13 +114,37 @@ void main() {
       Future<void> appel(Future<Object?> Function(SupabaseSync s) fn) =>
           withMock(seen, _neutre, () => fn(_sync(cle.value)));
 
-      test('lectures PostgREST (jeux, contenus, contributeurs)', () async {
+      test('lectures PostgREST (jeux, contributeurs)', () async {
         await appel((SupabaseSync s) => s.fetchGames());
-        await appel((SupabaseSync s) => s.fetchContents());
         await appel((SupabaseSync s) => s.fetchTopContributors());
-        expect(seen, hasLength(3));
+        expect(seen, hasLength(2));
         for (final http.Request r in seen) {
           expect(r.url.path, startsWith('/rest/v1/'));
+          _expectCleDansApikeySeulement(r, cle.value);
+        }
+      });
+
+      // P10 B6a (choix 2033) : contenus (liste et compte) par la route de
+      // lecture de l'EF, jamais plus par PostgREST.
+      test('contenus (liste et compte) : route contents/list de l\'EF, '
+          'apikey + X-Admin-Token', () async {
+        Future<void> route(Future<Object?> Function(SupabaseSync s) fn) =>
+            withMock(
+              seen,
+              (http.Request req) => jsonResponse(<String, Object?>{
+                'ok': true,
+                'lignes': <Object?>[],
+                'total': 3,
+              }),
+              () => fn(_sync(cle.value)),
+            );
+        await route((SupabaseSync s) => s.fetchContents());
+        await route((SupabaseSync s) => s.fetchTableCount('contents'));
+        expect(seen, hasLength(2));
+        for (final http.Request r in seen) {
+          expect(isRoute(r, 'contents/list'), isTrue);
+          expect(r.method, 'POST');
+          expect(r.headers['X-Admin-Token'], _jeton);
           _expectCleDansApikeySeulement(r, cle.value);
         }
       });

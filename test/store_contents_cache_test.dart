@@ -7,6 +7,9 @@
 // le curseur. Correctif : marqueur « cache complet » du Store ;
 // l'incrémental n'est permis que sur une liste complète (synchro complète de
 // la session, ou cache persisté avec son marqueur).
+// P10 B6a (choix 2033) : les contenus se lisent par la route de l'EF au jeton
+// admin ; ils ne partent plus à la construction du contrôleur mais à la
+// connexion (datasets du tableau de bord) : chaque « session » se connecte.
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -44,6 +47,9 @@ class _FakeSync extends SupabaseSync {
   List<Content> delta = <Content>[_content(49)];
   final List<String?> sinces = <String?>[];
 
+  /// Lectures des contenus déjà faites à la fin de la dernière ouverture.
+  int lecturesAvant = 0;
+
   @override
   Future<({List<Content> items, DateTime? maxUpdatedAt})> fetchContents({
     int page = 0,
@@ -58,9 +64,15 @@ class _FakeSync extends SupabaseSync {
     );
   }
 
+  /// Comptes des contenus demandés (P10 B6a : jamais avant la connexion).
+  final List<String> comptes = <String>[];
+
   @override
-  Future<int> fetchTableCount(String table, {String? filter}) async =>
-      table == 'contents' ? catalogue.length : 0;
+  Future<int> fetchTableCount(String table, {String? filter}) async {
+    if (table != 'contents') return 0;
+    comptes.add(table);
+    return catalogue.length;
+  }
 }
 
 /// Toute autre requête (jeux, traductions, alias, cache_ops…) : réponse
@@ -83,6 +95,19 @@ Future<void> _settle() async {
   for (int i = 0; i < 30; i++) {
     await Future<void>.delayed(Duration.zero);
   }
+}
+
+/// Ouverture d'une session du panneau : contrôleur construit (jeux seuls),
+/// puis connexion (P10 B6a : les contenus viennent avec le tableau de bord).
+Future<StoreController> _ouvrir(Store store, _FakeSync sync) async {
+  final StoreController c = StoreController(store, sync: sync);
+  await _settle();
+  expect(sync.sinces, hasLength(sync.lecturesAvant),
+      reason: 'aucune lecture des contenus avant la connexion');
+  c.updateAdminToken(testJwt());
+  await _settle();
+  sync.lecturesAvant = sync.sinces.length;
+  return c;
 }
 
 /// Store de test ; [maxBytes] petit = catalogue « trop gros » (cas réel).
@@ -121,16 +146,14 @@ void main() {
       await _run(() async {
         final _FakeSync sync = _FakeSync();
         // Session 1 : synchro complète ; cache trop gros, curseur enregistré.
-        final StoreController s1 = StoreController(_store(10), sync: sync);
-        await _settle();
+        final StoreController s1 = await _ouvrir(_store(10), sync);
         expect(sync.sinces, <String?>[null]);
         expect(s1.contents.length, 50);
         expect(_store(10).loadCursor('contents'), isNotNull);
         expect(_store(10).contentsCacheComplete, isFalse);
 
         // Session 2 (rechargement de la page, même navigateur).
-        final StoreController s2 = StoreController(_store(10), sync: sync);
-        await _settle();
+        final StoreController s2 = await _ouvrir(_store(10), sync);
         expect(sync.sinces, <String?>[null, null], reason: 'synchro complète');
         expect(s2.contents.length, 50, reason: 'tous les contenus affichés');
       });
@@ -140,8 +163,7 @@ void main() {
         '(pas de rechargement complet du catalogue)', () async {
       await _run(() async {
         final _FakeSync sync = _FakeSync();
-        final StoreController s1 = StoreController(_store(10), sync: sync);
-        await _settle();
+        final StoreController s1 = await _ouvrir(_store(10), sync);
         await s1.syncFromSupabase(datasets: const <SyncDataset>{SyncDataset.contents});
         await _settle();
         expect(sync.sinces.length, 2);
@@ -155,15 +177,32 @@ void main() {
         'reste incrémentale et garde le cache', () async {
       await _run(() async {
         final _FakeSync sync = _FakeSync();
-        StoreController(_store(1 << 30), sync: sync);
-        await _settle();
+        await _ouvrir(_store(1 << 30), sync);
         expect(_store(1 << 30).contentsCacheComplete, isTrue);
 
-        final StoreController s2 = StoreController(_store(1 << 30), sync: sync);
-        await _settle();
+        final StoreController s2 = await _ouvrir(_store(1 << 30), sync);
         expect(sync.sinces.length, 2);
         expect(sync.sinces.last, isNotNull, reason: 'incrémental');
         expect(s2.contents.length, 50, reason: 'cache + delta');
+      });
+    });
+
+    test('P10 B6a (choix 2033) : contrôleur construit SANS connexion → aucune '
+        'lecture des contenus (ni liste ni compte) ; elles partent à la '
+        'connexion', () async {
+      await _run(() async {
+        final _FakeSync sync = _FakeSync();
+        final StoreController c = StoreController(_store(10), sync: sync);
+        await _settle();
+        await _settle();
+        expect(sync.sinces, isEmpty);
+        expect(sync.comptes, isEmpty);
+        expect(c.contents, isEmpty);
+        c.updateAdminToken(testJwt());
+        await _settle();
+        expect(sync.sinces, <String?>[null]);
+        expect(sync.comptes, <String>['contents']);
+        expect(c.contents.length, 50);
       });
     });
   });
