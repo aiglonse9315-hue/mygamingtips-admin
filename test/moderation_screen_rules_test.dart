@@ -47,16 +47,18 @@ BlockedPage _page({String status = 'en_revue', int? banEventId = 4}) =>
 
 void main() {
   group('libellés fixes', () {
-    test('5 onglets aux libellés exacts, dans l’ordre', () {
+    test('6 onglets aux libellés exacts, dans l’ordre (P10 A1174a : « Lectures »)', () {
       expect(kModerationTabLabels, <String>[
         'File de revue',
         'Refus',
         'Réglages',
         'Pages bloquées',
         'Journal',
+        'Lectures',
       ]);
       expect(kModerationTabLabels[kQueueTabIndex], 'File de revue');
       expect(kModerationTabLabels[kSettingsTabIndex], 'Réglages');
+      expect(kModerationTabLabels[kLecturesTabIndex], 'Lectures');
       expect(kModerationScreenTitle, 'Modération des bans automatiques');
       expect(kModerationDemoMessage, 'Mode démo : pas de connexion Supabase.');
       expect(kQueueEmptyMessage, 'File vide : aucune décision en attente.');

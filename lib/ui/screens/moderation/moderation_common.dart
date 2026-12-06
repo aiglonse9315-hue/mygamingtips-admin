@@ -430,13 +430,15 @@ class RevealedCell extends StatelessWidget {
 
 /// En-tête de l'écran (§6.2) : titre, pastilles « Ban automatique :
 /// allumé / éteint » et « File : N », bandeau rouge du disjoncteur avec
-/// « Voir les réglages », bouton ↻ « Actualiser ».
+/// « Voir les réglages », bouton ↻ « Actualiser ». P10 A1174a : pastille
+/// « Lectures : N à traiter » quand le compte est lu.
 class ModerationHeader extends StatelessWidget {
   const ModerationHeader({
     super.key,
     required this.settings,
     this.loading = false,
     this.error,
+    this.lecturesATraiter,
     required this.onRefresh,
     required this.onOpenSettings,
   });
@@ -446,6 +448,10 @@ class ModerationHeader extends StatelessWidget {
 
   /// Erreur de lecture des réglages (message déjà traduit).
   final String? error;
+
+  /// Comptes suspects des lectures de l'appli pas encore suspendus ; null :
+  /// pastille masquée.
+  final int? lecturesATraiter;
   final VoidCallback onRefresh;
   final VoidCallback onOpenSettings;
 
@@ -494,6 +500,14 @@ class ModerationHeader extends StatelessWidget {
                         fontSize: 12.5,
                         color: Colors.orange.shade300,
                       ),
+                    ),
+                  if (lecturesATraiter != null)
+                    ModerationPill(
+                      key: const Key('moderation-header-lectures'),
+                      label: lecturesPillLabel(lecturesATraiter!),
+                      color: lecturesATraiter! > 0
+                          ? ModerationColors.danger
+                          : ModerationColors.neutral,
                     ),
                 ],
               ),

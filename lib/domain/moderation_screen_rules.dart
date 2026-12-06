@@ -25,13 +25,14 @@ import 'moderation_text.dart';
 /// Titre de l'en-tête.
 const String kModerationScreenTitle = 'Modération des bans automatiques';
 
-/// Libellés EXACTS des 5 onglets, dans l'ordre.
+/// Libellés EXACTS des 6 onglets, dans l'ordre (P10 A1174a : « Lectures »).
 const List<String> kModerationTabLabels = <String>[
   'File de revue',
   'Refus',
   'Réglages',
   'Pages bloquées',
   'Journal',
+  'Lectures',
 ];
 
 /// Index des onglets.
@@ -40,6 +41,7 @@ const int kRefusalsTabIndex = 1;
 const int kSettingsTabIndex = 2;
 const int kBlockedPagesTabIndex = 3;
 const int kEventsTabIndex = 4;
+const int kLecturesTabIndex = 5;
 
 /// Mode aperçu (texte de `admin_users_screen.dart`).
 const String kModerationDemoMessage = 'Mode démo : pas de connexion Supabase.';
@@ -475,3 +477,47 @@ List<ReviewAction> blockedPageActions(BlockedPage p, {required bool isOwner}) {
     isOwner: isOwner,
   );
 }
+
+// ── Lectures de l'appli (P10 A1174a, migration 0113, routes v100) ────────────
+
+/// Taille de page de l'onglet « Lectures » (route bornée à 200).
+const int kLecturesPageSize = 50;
+
+/// Aide de l'onglet « Lectures » (seuil et fenêtre lus du serveur).
+String lecturesHelp(int seuilJours, int fenetreJours) =>
+    'Comptes de joueurs qui ont touché une limite de lecture de l\'appli '
+    '(demandes par minute, par jour, ou jeux ouverts par jour) au moins '
+    '$seuilJours jour(s) sur les $fenetreJours derniers (jour UTC, qui change '
+    'à 07:00 en UTC+7), et comptes déjà suspendus. Suspendre coupe la lecture '
+    'du catalogue par la route de l\'appli ; la lecture directe à la clé '
+    'publique reste ouverte tant qu\'elle n\'est pas fermée.';
+const String kNoLecturesMessage = 'Aucun compte suspect ni suspendu.';
+
+/// Pastille de l'en-tête.
+String lecturesPillLabel(int aTraiter) => 'Lectures : $aTraiter à traiter';
+
+/// Libellé d'une limite touchée (codes de 0113).
+String limiteLectureLabel(String code) => switch (code) {
+  'minute' => 'par minute',
+  'jour' => 'par jour',
+  'jeux' => 'jeux du jour',
+  'ip' => 'adresse IP',
+  _ => code,
+};
+
+/// Confirmations et bilans de « Suspendre la lecture » et « Lever ».
+const String kSuspendreLectureTitle = 'Suspendre la lecture du catalogue ?';
+String suspendreLectureMessage(String compte) =>
+    'Le compte $compte ne pourra plus lire le catalogue par la route de '
+    'l\'appli (réponse « compte suspendu »). Son bannissement des partages '
+    'n\'est pas touché. La suspension se lève ici.';
+const String kLeverLectureTitle = 'Lever la suspension de lecture ?';
+String leverLectureMessage(String compte) =>
+    'Le compte $compte pourra de nouveau lire le catalogue par la route de '
+    'l\'appli, dans les limites communes.';
+String suspendreLectureBilan(String result) => result == 'deja_suspendu'
+    ? 'Ce compte était déjà suspendu.'
+    : 'Lecture suspendue.';
+String leverLectureBilan(String result) => result == 'non_suspendu'
+    ? 'Ce compte n\'était pas suspendu.'
+    : 'Suspension levée.';

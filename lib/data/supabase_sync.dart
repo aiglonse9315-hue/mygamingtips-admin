@@ -16,6 +16,7 @@ import '../domain/models/category.dart';
 import '../domain/models/content.dart';
 import '../domain/models/game.dart';
 import '../domain/models/game_alias.dart';
+import '../domain/models/lectures_appli.dart';
 import '../domain/models/log_entry.dart';
 import '../domain/models/moderation.dart';
 import '../domain/models/ready_games.dart';
@@ -2249,5 +2250,47 @@ class SupabaseSync {
     );
     if (data['pages'] is! List) throw _unreadable();
     return BlockedPagesPage.fromJson(data);
+  }
+
+  /// Lectures de l'appli (P10 A1174a, v100, migration 0113) : comptes
+  /// suspects et suspensions en cours (route `moderation/lectures-list`,
+  /// compte principal) : corps `{page, pageSize}` (pageSize borné 1-200).
+  /// `suspects` absent → réponse illisible.
+  Future<LecturesPage> fetchLectures({int page = 0, int pageSize = 50}) async {
+    final Map<String, dynamic> data = await _post(
+      'moderation/lectures-list',
+      {'page': page, 'pageSize': pageSize.clamp(1, 200)},
+    );
+    if (data['suspects'] is! List) throw _unreadable();
+    return LecturesPage.fromJson(data);
+  }
+
+  /// Suspend la lecture du catalogue d'un compte (route
+  /// `moderation/lectures-suspendre`, compte principal) : `suspendu` ou
+  /// `deja_suspendu` ; toute autre issue → réponse illisible ; 404 → compte
+  /// introuvable ([AdminApiException.isNotFound]).
+  Future<String> suspendreLecture(String userId) => _etatLecture(
+    'moderation/lectures-suspendre',
+    userId,
+    const <String>{'suspendu', 'deja_suspendu'},
+  );
+
+  /// Lève la suspension de lecture d'un compte (route
+  /// `moderation/lectures-lever`) : `leve` ou `non_suspendu`.
+  Future<String> leverLecture(String userId) => _etatLecture(
+    'moderation/lectures-lever',
+    userId,
+    const <String>{'leve', 'non_suspendu'},
+  );
+
+  Future<String> _etatLecture(
+    String route,
+    String userId,
+    Set<String> attendus,
+  ) async {
+    final Map<String, dynamic> data = await _post(route, {'user_id': userId});
+    final Object? r = data['result'];
+    if (r is! String || !attendus.contains(r)) throw _unreadable();
+    return r;
   }
 }

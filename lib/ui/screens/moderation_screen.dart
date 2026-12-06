@@ -6,8 +6,10 @@
 // connexion Supabase. » ; compte non principal → état 403 ; sinon en-tête
 // (titre, pastilles « Ban automatique : allumé / éteint » et « File : N »,
 // bandeau du disjoncteur + « Voir les réglages », ↻ « Actualiser » qui relit
-// l'onglet courant ET les réglages) et 5 onglets : « File de revue »,
-// « Refus », « Réglages », « Pages bloquées », « Journal ».
+// l'onglet courant ET les réglages) et 6 onglets : « File de revue »,
+// « Refus », « Réglages », « Pages bloquées », « Journal », « Lectures »
+// (P10 A1174a : lectures de l'appli, pastille « Lectures : N à traiter »
+// lue à l'ouverture et à chaque « Actualiser » ; absente si la route manque).
 //
 // [focus] (navigation « Ouvrir dans Modération » depuis une liste de bans) :
 // onglet « File de revue » et, après le premier affichage, détail de cet
@@ -26,12 +28,14 @@ import 'package:provider/provider.dart';
 
 import '../../core/auth/auth_controller.dart';
 import '../../data/supabase_sync.dart';
+import '../../domain/models/lectures_appli.dart';
 import '../../domain/models/moderation.dart';
 import '../../domain/moderation_actions.dart';
 import '../../domain/moderation_screen_rules.dart';
 import '../../state/store_controller.dart';
 import 'moderation/blocked_pages_tab.dart';
 import 'moderation/events_tab.dart';
+import 'moderation/lectures_tab.dart';
 import 'moderation/moderation_common.dart';
 import 'moderation/refusals_tab.dart';
 import 'moderation/review_queue_tab.dart';
@@ -68,12 +72,39 @@ class _ModerationScreenState extends State<ModerationScreen>
   String? _settingsError;
   int _settingsSeq = 0;
 
+  /// Comptes suspects des lectures de l'appli pas encore suspendus (P10
+  /// A1174a) ; null : pas encore lu, ou route absente / en erreur.
+  int? _lecturesATraiter;
+  int _lecturesSeq = 0;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_loadSettings());
+      if (mounted) {
+        unawaited(_loadSettings());
+        unawaited(_loadLectures());
+      }
     });
+  }
+
+  /// Pastille « Lectures : N à traiter » (une ligne lue suffit : le serveur
+  /// rend le compte). Toute erreur la masque, sans autre effet (401 : la
+  /// lecture des réglages, lancée en même temps, déconnecte déjà).
+  Future<void> _loadLectures() async {
+    final SupabaseSync? sync = context.read<StoreController>().sync;
+    if (sync == null || !context.read<AuthController>().isOwner) return;
+    final int seq = ++_lecturesSeq;
+    try {
+      final LecturesPage p = await sync.fetchLectures(page: 0, pageSize: 1);
+      if (mounted && seq == _lecturesSeq) {
+        setState(() => _lecturesATraiter = p.aTraiter);
+      }
+    } catch (_) {
+      if (mounted && seq == _lecturesSeq) {
+        setState(() => _lecturesATraiter = null);
+      }
+    }
   }
 
   @override
@@ -128,6 +159,7 @@ class _ModerationScreenState extends State<ModerationScreen>
   void _refreshCurrent() {
     setState(() => _refresh[_tabs.index]++);
     unawaited(_loadSettings());
+    unawaited(_loadLectures());
   }
 
   @override
@@ -157,6 +189,7 @@ class _ModerationScreenState extends State<ModerationScreen>
             settings: _settings,
             loading: _settingsLoading,
             error: _settingsError,
+            lecturesATraiter: _lecturesATraiter,
             onRefresh: _refreshCurrent,
             onOpenSettings: () => _tabs.animateTo(kSettingsTabIndex),
           ),
@@ -209,6 +242,12 @@ class _ModerationScreenState extends State<ModerationScreen>
                   sync: sync,
                   onAuthError: onAuthError,
                   refreshSeq: _refresh[kEventsTabIndex],
+                ),
+                LecturesTab(
+                  sync: sync,
+                  onAuthError: onAuthError,
+                  onChanged: () => unawaited(_loadLectures()),
+                  refreshSeq: _refresh[kLecturesTabIndex],
                 ),
               ],
             ),
