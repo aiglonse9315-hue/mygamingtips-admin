@@ -7,6 +7,7 @@ import '../../domain/models/content.dart';
 import '../../domain/models/game.dart';
 import '../../domain/models/plus_user.dart';
 import '../../domain/models/suggestion.dart';
+import '../../domain/saisies_sentinelle.dart';
 import 'local_storage.dart';
 
 /// Couche d'accès aux données du panneau admin (phase mock).
@@ -232,6 +233,27 @@ class Store {
       browserLocalStorage[_kModOuvert] = 'true';
     } else {
       browserLocalStorage.remove(_kModOuvert);
+    }
+  }
+
+  // ---------- Modifications en attente du menu Sentinelle (12/12/2026) ----------
+  static const String _kSaisiesSentinelle = 'mgt_admin_saisies_sentinelle';
+
+  SaisiesSentinelle loadSaisiesSentinelle() {
+    try {
+      final String? raw = browserLocalStorage[_kSaisiesSentinelle];
+      return SaisiesSentinelle.fromJson(raw == null ? null : jsonDecode(raw));
+    } catch (_) {
+      return SaisiesSentinelle(); // illisible ou stockage indisponible
+    }
+  }
+
+  /// Ne lève jamais : sans stockage, les modifications restent en mémoire.
+  void saveSaisiesSentinelle(SaisiesSentinelle saisies) {
+    try {
+      browserLocalStorage[_kSaisiesSentinelle] = jsonEncode(saisies.toJson());
+    } catch (e) {
+      debugPrint('[Store] modifications de Sentinelle non persistées : $e');
     }
   }
 

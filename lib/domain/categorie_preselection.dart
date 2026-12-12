@@ -26,7 +26,8 @@ enum NotePreselection {
 
 /// Catégorie présélectionnée pour l'avis [ai] d'un contenu.
 ///
-/// [estVideo] : l'URL est celle d'une plateforme vidéo (sinon → Links).
+/// [estVideo] : l'URL est celle d'une plateforme vidéo (sinon → Links, ou
+/// MoD si `patch_mod_hint.family` vaut « mod »).
 /// Avis `guides` (Patch et MoD, choix 1196) : `category_v` 3 et plus →
 /// `categorie_fine` ; `category_v` 2 (avant la séparation) →
 /// `patch_mod_hint.family` ; sans l'un ni l'autre → Patch « à vérifier ».
@@ -49,7 +50,15 @@ enum NotePreselection {
     return (categorie: c, note: note);
   }
 
-  if (!estVideo) return de(ContentCategory.links);
+  // 12/12/2026 (demande du propriétaire) : page web dont le TITRE parle d'un
+  // mod (indice posé par les règles de Sentinelle) → MoD, sinon Links.
+  if (!estVideo) {
+    return de(
+      ai?.familleIndice?.trim().toLowerCase() == 'mod'
+          ? ContentCategory.mods
+          : ContentCategory.links,
+    );
+  }
   final String? proposee = ai?.suggestedCategory?.trim().toLowerCase();
   if (proposee == 'mods' || proposee == 'mod') return de(ContentCategory.mods);
   final int version = ai?.categoryVersion ?? 0;

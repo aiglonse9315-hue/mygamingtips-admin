@@ -9,6 +9,7 @@ import '../../domain/langue_insertion.dart';
 import '../../domain/models/category.dart';
 import '../../domain/models/game.dart';
 import '../../domain/models/suggestion.dart';
+import '../../domain/saisies_sentinelle.dart';
 import '../../domain/sentinelle_sections.dart' show validableEnLot;
 import '../../state/store_controller.dart';
 import '../widgets/admin_data_table.dart';
@@ -54,9 +55,18 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
   /// valide).
   StoreController? _storeRef;
 
+  /// Modifications pas encore validées : tenues par le contrôleur et gardées
+  /// dans ce navigateur (12/12/2026 — l'écran est détruit à chaque changement
+  /// de menu).
+  late final SaisiesSentinelle _saisies;
+
+  void _enregistrer() =>
+      context.read<StoreController>().enregistrerSaisiesSentinelle();
+
   @override
   void initState() {
     super.initState();
+    _saisies = context.read<StoreController>().saisiesSentinelle;
     // F2 / AC3-AC4 (chantier Sentinelle) : démarre le polling léger du
     // board « Analyses en cours » tant que ce menu est ouvert (le shell
     // reconstruit l'écran à chaque changement de route → dispose garanti
@@ -95,9 +105,9 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
   int _batchRejectDone = 0;
   int _batchRejectTotal = 0;
 
-  /// 21/11/2026 : le rejet en lot en cours vient de « Supprimer sélection »
-  /// de « Attente 2ème passe » (progression dans SON en-tête).
-  bool _rejectingAwaiting = false;
+  /// Section dont « Supprimer sélection » a lancé le rejet en lot en cours
+  /// (progression dans SON en-tête) ; null : « À vérifier », ou hors lot.
+  _ValidateSection? _rejectingSection;
 
   /// IDs des suggestions sélectionnées (section À vérifier).
   final Set<String> _toVerifySelected = <String>{};
@@ -109,13 +119,14 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
   /// Key = ID de suggestion, value = nom du jeu choisi dans le dropdown.
   /// Absent de la map = l'admin n'a pas changé le jeu proposé par l'IA
   /// (comportement historique conservé).
-  final Map<String, String> _editedGames = <String, String>{};
+  Map<String, String> get _editedGames => _saisies.jeux;
 
   /// Enregistre le jeu choisi par l'admin pour une suggestion « 99% sûr ».
   void _setEditedGame(String suggestionId, String game) {
     setState(() {
       _editedGames[suggestionId] = game;
     });
+    _enregistrer();
   }
 
   /// Catégories modifiées par l'admin dans la colonne « Catégorie »
@@ -123,7 +134,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
   /// Key = ID de suggestion, value = catégorie choisie dans le dropdown
   /// ('video' | 'guides' | 'mods' | 'links'). Absent de la map = l'admin n'a pas
   /// changé la présélection intelligente (voir [_smartCategoryFor]).
-  final Map<String, String> _editedCategories = <String, String>{};
+  Map<String, String> get _editedCategories => _saisies.categories;
 
   /// Enregistre la catégorie choisie par l'admin pour une suggestion
   /// « 99% sûr ».
@@ -131,31 +142,34 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
     setState(() {
       _editedCategories[suggestionId] = category;
     });
+    _enregistrer();
   }
 
   /// Noms de jeu modifiés par l'admin dans la colonne « Jeu suggéré »
   /// (section « Jeux à créer »). Key = ID de suggestion, value = nom saisi.
   /// Absent de la map = l'admin n'a pas retouché la proposition de l'IA.
-  final Map<String, String> _gtcEditedGames = <String, String>{};
+  Map<String, String> get _gtcEditedGames => _saisies.jeuxACreer;
 
   /// Enregistre le nom de jeu saisi par l'admin pour une suggestion
   /// « Jeux à créer ». Pas de setState : le TextField gère son propre
   /// affichage (évite un rebuild complet de l'écran à chaque frappe).
   void _setGtcEditedGame(String suggestionId, String game) {
     _gtcEditedGames[suggestionId] = game;
+    _enregistrer();
   }
 
   /// Titres pour insertion modifiés par l'admin dans la colonne « Titre
   /// pour insertion » (section 99% sûr). Key = ID de suggestion, value =
   /// titre saisi. Absent de la map = l'admin n'a pas retouché le titre
   /// calculé (voir [StoreController.titleForInsertion]).
-  final Map<String, String> _editedTitles = <String, String>{};
+  Map<String, String> get _editedTitles => _saisies.titres;
 
   /// Enregistre le titre saisi par l'admin pour une suggestion « 99% sûr ».
   /// Pas de setState : le TextField gère son propre affichage (évite un
   /// rebuild complet de l'écran à chaque frappe).
   void _setEditedTitle(String suggestionId, String title) {
     _editedTitles[suggestionId] = title;
+    _enregistrer();
   }
 
   /// Titres pour insertion modifiés par l'admin dans la section
@@ -164,12 +178,13 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
   /// [_ToVerifyTable] : la saisie survit à la purge des contrôleurs
   /// orphelins (I-002) et le texte affiché reste celui transmis au dialogue
   /// « Ajouter manuellement ».
-  final Map<String, String> _toVerifyEditedTitles = <String, String>{};
+  Map<String, String> get _toVerifyEditedTitles => _saisies.titresAVerifier;
 
   /// Enregistre le titre saisi par l'admin pour une suggestion
   /// « À vérifier ». Pas de setState : le TextField gère son propre état.
   void _setToVerifyEditedTitle(String suggestionId, String title) {
     _toVerifyEditedTitles[suggestionId] = title;
+    _enregistrer();
   }
 
   /// D3.3 — Alias candidats DÉCOCHÉS par l'admin (key = suggestion ID).
@@ -178,7 +193,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
   /// zéro alias anarchique). Source de vérité remontée par les cases
   /// d'alias candidat des boards (sous le jeu depuis le 18/10 ; pattern
   /// editedTitles).
-  final Set<String> _aliasCandidateUnchecked = <String>{};
+  Set<String> get _aliasCandidateUnchecked => _saisies.aliasDecoches;
 
   /// Enregistre le choix de l'admin sur la case « Ajouter cet alias à la
   /// base à la validation ». setState : l'icône de la case dépend de cet
@@ -191,6 +206,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
         _aliasCandidateUnchecked.add(suggestionId);
       }
     });
+    _enregistrer();
   }
 
   /// Vrai si l'alias candidat de [s] doit être créé à la validation :
@@ -206,7 +222,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
   /// ([AiRecommendation.langueProposee]). Partagée par « 99% sûr »,
   /// « Attente 2ème passe », « À vérifier » et « Jeux à créer » (ids
   /// uniques).
-  final Map<String, String?> _languesChoisies = <String, String?>{};
+  Map<String, String?> get _languesChoisies => _saisies.langues;
 
   /// Enregistre la langue choisie par l'admin ([code] null = « Aucune »).
   /// setState : la valeur affichée de la liste dépend de cet état.
@@ -214,24 +230,26 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
     setState(() {
       _languesChoisies[suggestionId] = code;
     });
+    _enregistrer();
   }
 
   /// Titres pour insertion modifiés par l'admin (section « Jeux à créer »).
   /// Key = ID de suggestion, value = titre saisi. Absent de la map = titre
   /// calculé conservé.
-  final Map<String, String> _gtcEditedTitles = <String, String>{};
+  Map<String, String> get _gtcEditedTitles => _saisies.titresACreer;
 
   /// Enregistre le titre saisi par l'admin pour une suggestion
   /// « Jeux à créer ». Pas de setState : le TextField gère son propre état.
   void _setGtcEditedTitle(String suggestionId, String title) {
     _gtcEditedTitles[suggestionId] = title;
+    _enregistrer();
   }
 
   /// Catégories modifiées par l'admin dans la colonne « Catégorie »
   /// (section « Jeux à créer »). Key = ID de suggestion, value =
   /// 'video' | 'guides' | 'mods' | 'links'. Absent de la map = présélection
   /// intelligente (voir [_smartCategoryFor]).
-  final Map<String, String> _gtcEditedCategories = <String, String>{};
+  Map<String, String> get _gtcEditedCategories => _saisies.categoriesACreer;
 
   /// Enregistre la catégorie choisie par l'admin pour une suggestion
   /// « Jeux à créer ».
@@ -239,6 +257,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
     setState(() {
       _gtcEditedCategories[suggestionId] = category;
     });
+    _enregistrer();
   }
 
   void _toggleGtcSelect(String id) {
@@ -484,7 +503,11 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
       if (mounted) {
         // Ids encore présents après la sync finale = échecs restaurés :
         // on CONSERVE leurs overrides pour la tentative suivante.
-        final remaining = store.sentinelleSuggestions.map((s) => s.id).toSet();
+        final remaining = <String>{
+          for (final s in store.sentinelleSuggestions) s.id,
+          // Langues choisies dans « Jeux à créer » : même table.
+          for (final s in store.gamesToCreate) s.id,
+        };
         setState(() {
           _batchValidating = false;
           _batchSection = null;
@@ -501,6 +524,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
           _aliasCandidateUnchecked.removeWhere((id) => !remaining.contains(id));
           _languesChoisies.removeWhere((id, _) => !remaining.contains(id));
         });
+        _enregistrer();
       }
     }
   }
@@ -513,19 +537,19 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
   /// résultat) : la sélection est vidée ; les lignes en échec ont été
   /// restaurées par le store (rollback partiel) et restent visibles.
   ///
-  /// 21/11/2026 : [awaiting] = lot lancé depuis « Attente 2ème passe » (même
-  /// route, même effet : status 'rejected', lien gardé dans l'anti-doublons) ;
-  /// c'est alors SA sélection qui est vidée.
+  /// [section] = lot lancé depuis « Attente 2ème passe » (21/11/2026) ou
+  /// « 99% sûr » (12/12/2026) : même route, même effet (status 'rejected',
+  /// lien gardé dans l'anti-doublons) ; c'est alors SA sélection qui est vidée.
   Future<void> _runRejectBatch(
     List<Suggestion> items, {
-    bool awaiting = false,
+    _ValidateSection? section,
   }) async {
     if (items.isEmpty || _batchRejecting || _batchValidating) return;
     final store = context.read<StoreController>();
 
     setState(() {
       _batchRejecting = true;
-      _rejectingAwaiting = awaiting;
+      _rejectingSection = section;
       _batchRejectDone = 0;
       _batchRejectTotal = items.length;
     });
@@ -549,14 +573,16 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
         final remaining = store.sentinelleToVerify.map((s) => s.id).toSet();
         setState(() {
           _batchRejecting = false;
-          _rejectingAwaiting = false;
+          _rejectingSection = null;
           _batchRejectDone = 0;
           _batchRejectTotal = 0;
-          (awaiting ? _awaitingSelected : _toVerifySelected).clear();
+          (section == null ? _toVerifySelected : _selectionOf(section))
+              .clear();
           _toVerifyEditedTitles.removeWhere(
             (id, _) => !remaining.contains(id),
           );
         });
+        _enregistrer();
       }
     }
   }
@@ -608,7 +634,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
     final bool awaiting = section == _ValidateSection.awaiting;
     final Color color = awaiting ? AppColors.categoryLink : AppColors.neonGreen;
     final bool batchHere = _batchValidating && _batchSection == section;
-    final bool rejectHere = awaiting && _batchRejecting && _rejectingAwaiting;
+    final bool rejectHere = _batchRejecting && _rejectingSection == section;
     if (items.isEmpty) {
       // Relecture (F5) : le lot retire ses lignes tout de suite (retrait
       // optimiste) — la section peut se vider, la progression reste.
@@ -692,12 +718,10 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
             ),
           ),
         ),
-      // 21/11/2026 (demande du propriétaire) : supprimer la sélection de
-      // « Attente 2ème passe » — même rejet en lot que « À vérifier ».
-      if (awaiting &&
-          selectedCount > 0 &&
-          !_batchValidating &&
-          !_batchRejecting)
+      // Demandes du propriétaire (21/11/2026 « Attente 2ème passe »,
+      // 12/12/2026 « 99% sûr ») : supprimer la sélection de la section —
+      // même rejet en lot que « À vérifier ».
+      if (selectedCount > 0 && !_batchValidating && !_batchRejecting)
         Padding(
           padding: const EdgeInsets.only(right: 8),
           child: FilledButton.icon(
@@ -713,7 +737,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                 destructive: true,
                 onConfirm: () => _runRejectBatch(
                   items.where((s) => selection.contains(s.id)).toList(),
-                  awaiting: true,
+                  section: section,
                 ),
               ),
             ),
@@ -1041,7 +1065,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                 // Bouton : tout supprimer (rejet EN LOT, 28/08/2026) —
                 // remplacé par la progression « X / N » pendant l'opération,
                 // désactivé pendant une validation en lot (tableau figé).
-                if (_batchRejecting && !_rejectingAwaiting)
+                if (_batchRejecting && _rejectingSection == null)
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1180,7 +1204,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                                 .read<StoreController>()
                                 .acceptAllGamesToCreate(
                                   selected,
-                                  gameNameOverrides: _gtcEditedGames,
+                                  gameNameOverrides: Map.of(_gtcEditedGames),
                                   categoryOverrides: {
                                     for (final s in selected)
                                       s.id: _smartCategoryFor(
@@ -1189,7 +1213,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                                         modOuvert: _modOuvert(context),
                                       ),
                                   },
-                                  titleOverrides: _gtcEditedTitles,
+                                  titleOverrides: Map.of(_gtcEditedTitles),
                                   // 18/10 — langue affichée de chaque ligne
                                   // (choix de l'admin, sinon proposition).
                                   videoLanguages: {
@@ -1200,12 +1224,9 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                                       ),
                                   },
                                 );
-                            setState(() {
-                              _gtcSelected.clear();
-                              _gtcEditedGames.clear();
-                              _gtcEditedCategories.clear();
-                              _gtcEditedTitles.clear();
-                            });
+                            // Saisies gardées : lignes non cochées, ou
+                            // revenues après un échec.
+                            setState(() => _gtcSelected.clear());
                           },
                         ),
                       ),
@@ -1271,7 +1292,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                             .read<StoreController>()
                             .acceptAllGamesToCreate(
                               gamesToCreate,
-                              gameNameOverrides: _gtcEditedGames,
+                              gameNameOverrides: Map.of(_gtcEditedGames),
                               categoryOverrides: {
                                 for (final s in gamesToCreate)
                                   s.id: _smartCategoryFor(
@@ -1280,7 +1301,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                                     modOuvert: _modOuvert(context),
                                   ),
                               },
-                              titleOverrides: _gtcEditedTitles,
+                              titleOverrides: Map.of(_gtcEditedTitles),
                               // 18/10 — langue affichée de chaque ligne (choix
                               // de l'admin, sinon proposition).
                               videoLanguages: {
@@ -1288,11 +1309,6 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                                   s.id: _langueEffective(s, _languesChoisies),
                               },
                             );
-                        setState(() {
-                          _gtcEditedGames.clear();
-                          _gtcEditedCategories.clear();
-                          _gtcEditedTitles.clear();
-                        });
                       },
                     ),
                   ),
@@ -1342,6 +1358,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                 onToggle: _toggleGtcSelect,
                 editedCategories: _gtcEditedCategories,
                 onCategoryChanged: _setGtcEditedCategory,
+                editedGames: _gtcEditedGames,
                 onGameNameChanged: _setGtcEditedGame,
                 editedTitles: _gtcEditedTitles,
                 onTitleChanged: _setGtcEditedTitle,
@@ -1913,7 +1930,8 @@ class _TrustedTableState extends State<_TrustedTable> {
       message:
           'Catégorie d\'insertion : « ${_categoryLabel(current)} »'
           '${note.isEmpty ? '' : ' ($note)'} — modifiable avant validation. '
-          'Présélection : page web → Links ; vidéo (YouTube, bilibili, '
+          'Présélection : page web → Links, ou MoD si son titre parle d\'un '
+          'mod ; vidéo (YouTube, bilibili, '
           'RUTUBE) → Guide, ou Patch / MoD si l\'IA l\'y a classée.',
       showDuration: const Duration(seconds: 6),
       child: DropdownButtonHideUnderline(
@@ -3122,6 +3140,7 @@ class _GamesToCreateTable extends StatefulWidget {
     required this.onToggle,
     required this.editedCategories,
     required this.onCategoryChanged,
+    required this.editedGames,
     required this.onGameNameChanged,
     required this.editedTitles,
     required this.onTitleChanged,
@@ -3151,6 +3170,10 @@ class _GamesToCreateTable extends StatefulWidget {
 
   /// Callback appelé quand l'admin change la catégorie d'une suggestion.
   final void Function(String suggestionId, String category) onCategoryChanged;
+
+  /// Noms de jeu modifiés par l'admin (key = suggestion ID) : amorcent le
+  /// champ « nom du jeu ».
+  final Map<String, String> editedGames;
 
   /// Callback appelé à chaque frappe dans le champ « nom du jeu » — remonte
   /// la saisie au parent pour que les validations par lot l'utilisent.
@@ -3189,7 +3212,7 @@ class _GamesToCreateTableState extends State<_GamesToCreateTable> {
     final suggested = ai?.suggestedGame ?? '';
     return _gameNameControllers.putIfAbsent(
       s.id,
-      () => TextEditingController(text: suggested),
+      () => TextEditingController(text: widget.editedGames[s.id] ?? suggested),
     );
   }
 
@@ -3313,7 +3336,8 @@ class _GamesToCreateTableState extends State<_GamesToCreateTable> {
       message:
           'Catégorie d\'insertion : « ${_categoryLabel(current)} »'
           '${note.isEmpty ? '' : ' ($note)'} — modifiable avant validation. '
-          'Présélection : page web → Links ; vidéo (YouTube, bilibili, '
+          'Présélection : page web → Links, ou MoD si son titre parle d\'un '
+          'mod ; vidéo (YouTube, bilibili, '
           'RUTUBE) → Guide, ou Patch / MoD si l\'IA l\'y a classée.',
       showDuration: const Duration(seconds: 6),
       child: DropdownButtonHideUnderline(

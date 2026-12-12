@@ -135,10 +135,27 @@ void main() {
   });
 
   group('Présélection unique', () {
-    test('page web → Links, quel que soit l\'avis', () {
-      expect(_pre(_avis('guides', v: 3, fine: 'mod'), estVideo: false), (
-        ContentCategory.links,
+    test('page web → Links ; → MoD si son titre parle d\'un mod '
+        '(patch_mod_hint, 12/12/2026), Patch « MoD plus tard » si fermé', () {
+      for (final AiRecommendation? ai in <AiRecommendation?>[
+        null,
+        _avis('links', v: 3),
+        _avis('links', v: 3, famille: 'patch'),
+        _avis('guides', v: 3, fine: 'mod'),
+      ]) {
+        expect(_pre(ai, estVideo: false), (
+          ContentCategory.links,
+          NotePreselection.aucune,
+        ));
+      }
+      final AiRecommendation mod = _avis('links', v: 3, famille: 'mod');
+      expect(_pre(mod, estVideo: false), (
+        ContentCategory.mods,
         NotePreselection.aucune,
+      ));
+      expect(_pre(mod, estVideo: false, modOuvert: false), (
+        ContentCategory.guides,
+        NotePreselection.modPlusTard,
       ));
     });
 

@@ -95,6 +95,9 @@ class _Sync extends SupabaseSync {
   /// dialogue, « Jeux à créer ») : id → `video_language` reçu.
   final Map<String, String?> acceptedLanguages = <String, String?>{};
 
+  /// 12/12/2026 — validations unitaires : id → titre reçu.
+  final Map<String, String> acceptedTitles = <String, String>{};
+
   /// P10 L0c — validations unitaires : id → catégorie reçue.
   final Map<String, String> acceptedCategories = <String, String>{};
 
@@ -114,6 +117,7 @@ class _Sync extends SupabaseSync {
   }) async {
     acceptedLanguages[suggestionId] = videoLanguage;
     acceptedCategories[suggestionId] = category.name;
+    acceptedTitles[suggestionId] = titleAdmin;
     // Acceptée : le serveur ne la renvoie plus.
     analyzed = analyzed.where((s) => s.id != suggestionId).toList();
     gamesToCreate = gamesToCreate.where((s) => s.id != suggestionId).toList();
@@ -652,7 +656,7 @@ void main() {
   });
 
   testWidgets('21/11 : « Supprimer sélection (N) » dans l\'en-tête de '
-      '« Attente 2ème passe » seulement — confirmation, rejet en lot des lignes '
+      '« Attente 2ème passe » — confirmation, rejet en lot des lignes '
       'cochées, progression dans SON en-tête, « 99% sûr » intact', (
     WidgetTester tester,
   ) async {
@@ -673,7 +677,7 @@ void main() {
     final double yWaitTable = tester.getTopLeft(wait).dy;
 
     // Rien de coché : pas de bouton. Une ligne cochée dans « 99% sûr » :
-    // toujours pas de bouton (il n'existe que dans « Attente »).
+    // son bouton à elle (12/12/2026), avant celui de « Attente ».
     expect(find.textContaining('Supprimer sélection ('), findsNothing);
     await tester.tap(
       find
@@ -684,7 +688,7 @@ void main() {
           .at(1),
     );
     await tester.pump();
-    expect(find.textContaining('Supprimer sélection ('), findsNothing);
+    expect(find.text('Supprimer sélection (1)'), findsOneWidget);
     // 1re ligne de « Attente » cochée (index 0 = case de la page).
     await tester.tap(
       find
@@ -695,8 +699,8 @@ void main() {
           .at(1),
     );
     await tester.pump();
-    final Finder button = find.text('Supprimer sélection (1)');
-    expect(button, findsOneWidget);
+    expect(find.text('Supprimer sélection (1)'), findsNWidgets(2));
+    final Finder button = find.text('Supprimer sélection (1)').last;
     final double yButton = tester.getTopLeft(button).dy;
     expect(yButton >= yWait - 4 && yButton < yWaitTable, isTrue);
 
@@ -761,9 +765,150 @@ void main() {
     expect(store.sentinelleTrusted, hasLength(1));
     expect(find.textContaining('Suppression en cours'), findsNothing);
     // Sélection de « Attente » vidée, celle de « 99% sûr » gardée.
-    expect(find.textContaining('Supprimer sélection ('), findsNothing);
+    expect(find.text('Supprimer sélection (1)'), findsOneWidget);
     expect(find.text('Valider sélection (1)'), findsOneWidget);
 
+    // 12/12/2026 : « Supprimer sélection » de « 99% sûr ».
+    await http.runWithClient(() async {
+      await tester.tap(find.text('Supprimer sélection (1)'));
+      await tester.pump();
+      await tester.tap(find.text('Supprimer la sélection'));
+      await tester.pump();
+      await tester.pump();
+    }, () => _neutralHttp);
+    expect(sync.rejectBatches.last, <String>[rows[0].id]);
+    expect(find.textContaining('Suppression en cours'), findsOneWidget);
+    await _cliquer(tester, () async {
+      sync.pendingReject!.complete(<String, dynamic>{
+        'ok': sync.rejectBatches.last,
+        'failed': <Object?>[],
+      });
+    });
+    expect(store.sentinelleTrusted, isEmpty);
+    expect(store.sentinelleAwaitingSecondPass, hasLength(1));
+    expect(find.textContaining('Suppression en cours'), findsNothing);
+
+    await _unmount(tester);
+  });
+
+  testWidgets('12/12/2026 : modifications des tableaux gardées au changement '
+      'de page, au changement de menu et au rechargement du panneau ; '
+      'oubliées une fois la ligne traitée', (WidgetTester tester) async {
+    final List<Suggestion> rows = <Suggestion>[
+      for (int i = 1; i <= 101; i++)
+        _analyzed(
+          'https://exemple.invalid/page-$i',
+          'Page $i',
+          confidence: 1.0,
+        ),
+    ];
+    final Suggestion s = rows.first;
+    final StoreController store = await _mount(tester, rows);
+    final _Sync sync = store.sync! as _Sync;
+    Finder liste() => find.descendant(
+      of: _ligne(_langueDe(s)),
+      matching: find.byWidgetPredicate(
+        (Widget w) => w is DropdownButton<String> && w.value != null,
+      ),
+    );
+    // Colonnes : jeu, catégorie, langue.
+    String? categorie() =>
+        tester.widget<DropdownButton<String>>(liste().at(1)).value;
+    Finder titre() => find
+        .descendant(of: _ligne(_langueDe(s)), matching: find.byType(TextField))
+        .first;
+    String? texte() => tester.widget<TextField>(titre()).controller!.text;
+    void verifier() {
+      expect(categorie(), 'video');
+      expect(texte(), 'Titre saisi');
+      expect(_langueAffichee(tester, s), 'JA');
+    }
+
+    expect(categorie(), 'links');
+    await _choisir(tester, liste().at(1), 'Guide');
+    await _choisir(tester, _langueDe(s), '🇯🇵 JA');
+    await tester.enterText(titre(), 'Titre saisi');
+    await tester.pump();
+    verifier();
+
+    // Page suivante puis retour.
+    await _tapVisible(tester, find.byTooltip('Page suivante').first);
+    expect(_langueDe(s), findsNothing);
+    await _tapVisible(tester, find.byTooltip('Page précédente').first);
+    verifier();
+
+    // Autre menu : l'écran est détruit puis recréé.
+    await _unmount(tester);
+    await tester.pumpWidget(
+      ChangeNotifierProvider<StoreController>.value(
+        value: store,
+        child: const MaterialApp(home: Scaffold(body: SentinelleScreen())),
+      ),
+    );
+    await tester.pump();
+    verifier();
+
+    // Rechargement du panneau : relues du navigateur.
+    Store relu() => Store(
+      gamesSeed: '[]',
+      contentsSeed: '[]',
+      suggestionsSeed: '[]',
+      bannedSeed: '[]',
+      plusSeed: '[]',
+    );
+    expect(relu().loadSaisiesSentinelle().categories, <String, String>{
+      s.id: 'video',
+    });
+    expect(relu().loadSaisiesSentinelle().langues, <String, String?>{
+      s.id: 'JA',
+    });
+
+    // Ligne traitée ailleurs, deux listes relues : modifications oubliées à
+    // l'enregistrement suivant.
+    sync.analyzed = rows.sublist(1);
+    await _resync(tester, store);
+    store.enregistrerSaisiesSentinelle();
+    expect(relu().loadSaisiesSentinelle().categories, isEmpty);
+    expect(store.saisiesSentinelle.titres, isEmpty);
+
+    await _unmount(tester);
+  });
+
+  testWidgets('12/12/2026 : « Jeux à créer », « Tout accepter » envoie le '
+      'titre modifié de CHAQUE ligne (avant : effacés après la 1re)', (
+    WidgetTester tester,
+  ) async {
+    final List<Suggestion> rows = <Suggestion>[
+      for (int i = 1; i <= 2; i++)
+        _analyzed(
+          'https://www.youtube.com/watch?v=GGGGGGGGGG$i',
+          'Gtc $i',
+          needsGameCreation: true,
+        ),
+    ];
+    final StoreController store = await _mount(
+      tester,
+      const <Suggestion>[],
+      gamesToCreate: rows,
+    );
+    for (final Suggestion s in rows) {
+      await tester.enterText(
+        find
+            .descendant(
+              of: _ligne(_langueDe(s)),
+              matching: find.byType(TextField),
+            )
+            .first,
+        'Titre ${s.url.substring(s.url.length - 1)}',
+      );
+    }
+    await tester.pump();
+    await _tapVisible(tester, find.text('Tout accepter'));
+    await _cliquer(tester, () => tester.tap(find.text('Tout accepter').last));
+    expect((store.sync! as _Sync).acceptedTitles, <String, String>{
+      rows[0].id: 'Titre 1',
+      rows[1].id: 'Titre 2',
+    });
     await _unmount(tester);
   });
 

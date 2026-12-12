@@ -24,6 +24,7 @@ import '../domain/models/suggestion.dart';
 import '../domain/models/sync_status.dart';
 import '../domain/moderation_actions.dart';
 import '../domain/plus_paging.dart';
+import '../domain/saisies_sentinelle.dart';
 import '../domain/sentinelle_sections.dart';
 import '../domain/store_write_rules.dart';
 import '../domain/title_cleaning.dart';
@@ -509,6 +510,29 @@ class StoreController extends ChangeNotifier {
   /// Suggestions analysées par Sentinelle (menu Sentinelle dédié).
   List<Suggestion> get sentinelleSuggestions =>
       List<Suggestion>.unmodifiable(_sentinelleSuggestions);
+
+  /// Modifications du menu Sentinelle pas encore validées (12/12/2026) :
+  /// tenues ici et gardées dans ce navigateur, elles survivent au changement
+  /// de menu et au rechargement du panneau.
+  late final SaisiesSentinelle saisiesSentinelle =
+      _store.loadSaisiesSentinelle();
+
+  /// Enregistre [saisiesSentinelle]. Celles des suggestions traitées sont
+  /// oubliées, seulement quand les deux listes ont été lues au serveur (une
+  /// liste pas encore chargée ne prouve rien) ; une ligne en attente de
+  /// confirmation peut revenir après un échec : gardée.
+  void enregistrerSaisiesSentinelle() {
+    if (_loadedDatasets.contains(SyncDataset.sentinelleAnalyzed) &&
+        _loadedDatasets.contains(SyncDataset.gamesToCreate)) {
+      saisiesSentinelle.garder(<String>{
+        for (final Suggestion s in _sentinelleSuggestions) s.id,
+        for (final Suggestion s in _gamesToCreate) s.id,
+        for (final Suggestion s in _sentinelleAnalyzing) s.id,
+        ..._pendingRemovalIds,
+      });
+    }
+    _store.saveSaisiesSentinelle(saisiesSentinelle);
+  }
 
   /// Suggestions en cours d'analyse par Sentinelle.
   List<Suggestion> get sentinelleAnalyzing =>
