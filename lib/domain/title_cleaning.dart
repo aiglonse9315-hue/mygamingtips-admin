@@ -13,6 +13,8 @@
 // ⚠️ Les titres DÉJÀ en base avec le nom du jeu ne sont PAS rétro-modifiés :
 // l'admin les édite à la main via le champ « Titre pour insertion ».
 
+import 'chinois_simplifie.dart';
+
 /// Nettoyage des titres pour insertion et titre des pages web (fonctions
 /// PURES, statiques).
 abstract final class TitleCleaning {
@@ -413,17 +415,28 @@ abstract final class TitleCleaning {
   ///   (« modern warfare 3 » → « Modern Warfare III », « mortal kombat
   ///   10 » → « Mortal Kombat X » — [_arabicToRoman]) ;
   /// - limites de mot Unicode des deux côtés → jamais de retrait à
-  ///   l'intérieur d'un mot plus long (« la » dans « large »).
+  ///   l'intérieur d'un mot plus long (« la » dans « large ») ; un caractère
+  ///   chinois, japonais ou coréen collé est une limite (« GTA5線上 »).
   /// Retourne null si la forme est inexploitable (vide).
   static RegExp? _gameMentionPattern(String normalizedForm) {
+    // Mêmes plages que [_isUnspacedScript].
+    const cjk = r'\u3040-\u30FF\u31F0-\u31FF\u3400-\u4DBF'
+        r'\u4E00-\u9FFF\uAC00-\uD7AF\uFF66-\uFF9F';
     final words =
         normalizedForm.split(' ').where((w) => w.isNotEmpty).toList();
     if (words.isEmpty) return null;
     final buffer = StringBuffer();
-    var first = true;
+    final number = RegExp(r'^\d+$');
+    String? previous;
     for (final word in words) {
-      if (!first) buffer.write(r'[\W_]+');
-      first = false;
+      // Séparateur facultatif entre un mot et un nombre (« GTA5 », « GTAV »,
+      // « deliverance2 »).
+      if (previous != null) {
+        buffer.write(number.hasMatch(word) != number.hasMatch(previous)
+            ? '(?:(?![$cjk])[\\W_])*'
+            : '(?:(?![$cjk])[\\W_])+');
+      }
+      previous = word;
       // §126 — « 3 » accepte aussi « III » ([_arabicToRoman]).
       final roman = _arabicToRoman[word];
       if (roman != null) buffer.write('(?:');
@@ -437,8 +450,9 @@ abstract final class TitleCleaning {
       }
       if (roman != null) buffer.write('|$roman)');
     }
+    if (number.hasMatch(words.last)) buffer.write(_notCounted);
     return RegExp(
-      '(^|[^\\p{L}\\p{N}])$buffer(?![\\p{L}\\p{N}])',
+      '(^|[^\\p{L}\\p{N}]|[$cjk])$buffer(?!(?![$cjk])[\\p{L}\\p{N}])',
       caseSensitive: false,
       unicode: true,
     );
@@ -579,7 +593,10 @@ abstract final class TitleCleaning {
     result = stripChannelName(result, channelName, gameName: game);
     // Retrait insensible à la casse, aux accents et à la ponctuation ;
     // formes les plus longues d'abord (jamais de retrait partiel).
-    final sorted = forms.toList()..sort((a, b) => b.length.compareTo(a.length));
+    // Nom écrit collé aussi (« MarvelRivals »), dès 6 caractères.
+    final sorted = {...forms, ...compactForms.where((f) => f.length >= 6)}
+        .toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
     for (final form in sorted) {
       // Chaque mention devient un repère ; la préposition qui la précède
       // (« dans », « in », « pour », « для »…) est retirée ENSUITE, une
@@ -592,10 +609,14 @@ abstract final class TitleCleaning {
             pattern, (m) => '${m.group(1) ?? ''}$_gameMark');
       }
     }
-    for (final raw in rawForms) {
+    final rawSorted = rawForms.toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    for (final raw in rawSorted) {
       final p = _rawNamePattern(raw);
-      if (p != null) result = result.replaceAll(p, _gameMark);
+      if (p != null) result = _markRawName(result, p);
     }
+    // Deux noms du jeu côte à côte (« 【戰爭雷霆 War Thunder】 ») : une mention.
+    result = result.replaceAll(_adjacentMarks, _gameMark);
     // Mention ENCADRÉE (« (Elden Ring) », « 【艾尔登法环】 ») : l'encadrement
     // part avec elle — « Guide for (Elden Ring) » → « Guide » (avant :
     // « Guide ) »).
@@ -610,7 +631,11 @@ abstract final class TitleCleaning {
             _ptContractionBeforeMark, (m) => '${m.group(1)}$_gameMark')
         .replaceAll(_possessiveAfterMark, _gameMark)
         .replaceAll(_cjkParticleAfterMark, _gameMark)
-        .replaceAll(_orphanPrepAfterMarkAtEnd, _gameMark);
+        .replaceAll(_orphanPrepAfterMarkAtEnd, _gameMark)
+        // Mention au BORD d'un encadrement : son séparateur part avec elle
+        // (« 【GTA5 OL】 » → « 【OL】 », « 【スト6 / ■】 » → « 【スト6】 »).
+        .replaceAllMapped(_markAfterOpen, (m) => m.group(1)!)
+        .replaceAll(_markBeforeClose, '');
     result = result.replaceAll(_gameMark, ' ');
 
     // (c) Nettoyage post-retrait.
@@ -704,6 +729,18 @@ abstract final class TitleCleaning {
   static final RegExp _bracketedMark =
       RegExp('[(\\[【《「『（]\\s*$_gameMark\\s*[)\\]】》」』）]');
 
+  /// Séparateurs qui peuvent entourer une mention retirée.
+  static const String _markSep = r'[\s\-–—:|•/,·：｜，、]*';
+
+  static final RegExp _adjacentMarks =
+      RegExp('$_gameMark(?:$_markSep$_gameMark)+');
+
+  static final RegExp _markAfterOpen =
+      RegExp('([(\\[【《「『（])$_markSep$_gameMark$_markSep');
+
+  static final RegExp _markBeforeClose =
+      RegExp('$_markSep$_gameMark$_markSep(?=[)\\]】》」』）])');
+
   /// Paire vide (y compris les crochets CJK) laissée par un retrait.
   static final RegExp _emptyPair =
       RegExp(r'\(\s*\)|\[\s*\]|【\s*】|《\s*》|「\s*」|『\s*』|（\s*）');
@@ -748,24 +785,83 @@ abstract final class TitleCleaning {
       (r >= 0xAC00 && r <= 0xD7AF) || // hangul
       (r >= 0xFF66 && r <= 0xFF9F)); // katakana demi-chasse
 
-  /// §123 (F) — motif d'un nom traduit NON LATIN tel qu'en base (espaces
-  /// souples), encadrement 【】《》「」[]() compris. Nom de 2 caractères :
-  /// seulement ENCADRÉ (souvent un mot courant : 杀手 « tueur » = HITMAN).
+  /// Nombre suivi d'un compteur : une QUANTITÉ, pas le numéro du jeu
+  /// (« GTA 5個技巧 » = 5 astuces, « 5選 », « 5가지 ») — rien n'est retiré.
+  static const String _notCounted = r'(?!\s?(?:[個个選选種种招條条項项つ]|가지|개))';
+
+  /// Mots d'un nom NON LATIN plié ([plierChinois]) : nombre, mot latin, mot
+  /// d'une autre écriture ; espaces, ponctuation et symboles écartés.
+  static final RegExp _rawWord = RegExp(
+    r'[0-9]+|[a-z]+|[^\s\p{P}\p{S}0-9a-z]+',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  /// §123 (F) — motif d'un nom traduit NON LATIN, à chercher dans un titre
+  /// PLIÉ ([_markRawName]). 13/12/2026 : le nom est reconnu même écrit
+  /// autrement qu'en base — chinois traditionnel ou simplifié, espaces et
+  /// ponctuation en plus ou en moins, « 2 » = « ２ » = « II » = « Ⅱ »
+  /// (« 《天國：拯救 2》 » pour « 天国：拯救2 », « 킹덤컴 딜리버런스 2 » pour
+  /// « 킹덤 컴: 딜리버런스 II »). Nom de 2 caractères : seulement ENCADRÉ
+  /// (souvent un mot courant : 杀手 « tueur » = HITMAN).
   static RegExp? _rawNamePattern(String raw) {
-    final t = raw.trim();
-    final letters = _letterOrDigit.allMatches(t).length;
+    final name = plierChinois(raw).replaceAllMapped(
+        RegExp('[Ⅰ-Ⅻ]'), (m) => ' ${m[0]!.codeUnitAt(0) - 0x215F} ');
+    final words = [for (final m in _rawWord.allMatches(name)) m[0]!];
+    final letters = _letterOrDigit.allMatches(words.join()).length;
     if (letters < 2) return null;
-    final body = t.split(RegExp(r'\s+')).map(RegExp.escape).join(r'\s*');
-    const open = r'[【《「『\[(（]';
-    const close = r'[】》」』\])）]';
-    if (letters <= 2) {
-      return RegExp('$open\\s*$body\\s*$close', unicode: true);
+    final dense = _isUnspacedScript(name);
+    String word(int i) {
+      final w = words[i];
+      final digits = i == 0 ? w : _romanToDigits[w.toLowerCase()] ?? w;
+      final n = int.tryParse(digits);
+      if (n != null && n >= 1 && n <= 12) {
+        final roman = _arabicToRoman[digits];
+        return '(?:$digits|[${String.fromCharCodes([0x215F + n, 0x216F + n])}]'
+            '${roman == null ? '' : '|$roman(?![a-z])'})';
+      }
+      // Écriture sans espaces : « 엘든 링 » = « 엘든링 ».
+      return dense
+          ? w.runes.map(String.fromCharCode).map(_escapeRegex).join(r'\s?')
+          : _escapeRegex(w);
     }
-    final core = '$open?\\s*$body\\s*$close?';
-    return _isUnspacedScript(t)
-        ? RegExp(core, unicode: true)
-        : RegExp('(?<![\\p{L}\\p{N}])$core(?![\\p{L}\\p{N}])',
-            caseSensitive: false, unicode: true);
+
+    final body = [for (var i = 0; i < words.length; i++) word(i)]
+        .join(r"[\s:;·・•–—~,.!'’&_\-]*");
+    if (letters <= 2) {
+      return RegExp('[【《「『\\[(]\\s*$body\\s*[】》」』\\])]',
+          caseSensitive: false, unicode: true);
+    }
+    if (!dense) {
+      return RegExp('(?<![\\p{L}\\p{N}])$body(?![\\p{L}\\p{N}])',
+          caseSensitive: false, unicode: true);
+    }
+    // Jamais un morceau d'un nombre ou d'un mot en katakana plus long
+    // (« 收获日3 » ⊄ « 收获日30 », « スト6 » ⊄ « ラスト6 »).
+    final before = RegExp(r'^[0-9]').hasMatch(words.first)
+        ? '(?<![0-9])'
+        : RegExp('^[ァ-ヺー]').hasMatch(words.first)
+            ? '(?<![ァ-ヺー])'
+            : '';
+    final after = RegExp(r'[0-9]$').hasMatch(words.last) ||
+            _romanToDigits.containsKey(words.last.toLowerCase())
+        ? '(?![0-9])$_notCounted'
+        : '';
+    return RegExp('$before$body$after', caseSensitive: false, unicode: true);
+  }
+
+  /// Chaque mention de [name] dans [title] devient un repère ; cherchée dans
+  /// le titre plié, retirée du titre d'origine (mêmes positions).
+  static String _markRawName(String title, RegExp name) {
+    final out = StringBuffer();
+    var end = 0;
+    for (final m in name.allMatches(plierChinois(title))) {
+      out
+        ..write(title.substring(end, m.start))
+        ..write(_gameMark);
+      end = m.end;
+    }
+    return (out..write(title.substring(end))).toString();
   }
 
   // ── §125 — nom de la CHAÎNE retiré des titres (s'il est détaché) ────────
@@ -1036,7 +1132,7 @@ abstract final class TitleCleaning {
   /// est conservé. Le lookahead exige que le hashtag ne soit pas composé
   /// uniquement de chiffres (`#328abc` est retiré, `#328` ou `#328,` gardés).
   static final RegExp _hashtagPattern = RegExp(
-    r'#(?!\d+(?![\p{L}\p{N}_]))\S+',
+    r'#(?!\d+(?![\p{L}\p{N}_]))[^\s【】《》「」『』（）]+',
     unicode: true,
   );
 
