@@ -217,7 +217,9 @@ void main() {
     });
 
     test('refus : motifs connus, inconnu en texte révélé', () {
-      expect(m(GesteAnnuaire.ajout, _r('refus', motif: 'video')), 'Ajout refusé : site de vidéos.');
+      // P10 §79 : la vue « Bannis » montre ces sites.
+      expect(m(GesteAnnuaire.ajout, _r('refus', motif: 'video')),
+          'Ajout refusé : site de vidéos, déjà banni par le programme.');
       expect(m(GesteAnnuaire.ajout, _r('refus', motif: 'liste_fixe')),
           'Ajout refusé : unité de la liste fixe : elle ne s’ajoute pas ici.');
       expect(m(GesteAnnuaire.ajout, _r('refus')), 'Ajout refusé : motif non donné.');

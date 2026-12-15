@@ -12,6 +12,7 @@ import 'package:provider/provider.dart';
 import '../../domain/analytics_calc.dart';
 import '../../domain/analytics_export.dart';
 import '../../state/store_controller.dart';
+import '../widgets/choix_date.dart';
 import '../widgets/confirm_dialog.dart';
 
 /// Domaine public du site MyGamingTips, utilisé par le générateur de liens
@@ -139,7 +140,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
   Future<void> _pickDate({required bool isFrom}) async {
     final now = DateTime.now();
-    final picked = await showDatePicker(
+    final picked = await choisirDate(
       context: context,
       initialDate: isFrom ? _from : _to,
       firstDate: DateTime(2020),
@@ -2212,7 +2213,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                     children: [
                       TextButton.icon(
                         onPressed: () async {
-                          final d = await showDatePicker(
+                          final d = await choisirDate(
                             context: dialogContext,
                             initialDate: startedOn,
                             firstDate: DateTime(2020),
@@ -2231,7 +2232,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                       const SizedBox(width: 8),
                       TextButton.icon(
                         onPressed: () async {
-                          final d = await showDatePicker(
+                          final d = await choisirDate(
                             context: dialogContext,
                             initialDate: endedOn ?? startedOn,
                             firstDate: startedOn,

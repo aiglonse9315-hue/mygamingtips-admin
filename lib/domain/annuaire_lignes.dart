@@ -17,6 +17,35 @@ const List<String> kEtatsAnnuaire = <String>[
   'ignore',
 ];
 
+/// Vue « Bannis » du filtre (P10 §79, choix 2191) : pas un état du serveur —
+/// les unités ignorées par un humain, puis [kBannisDuProgramme].
+const String kFiltreBannis = 'bannis';
+
+/// Sites que le programme ne propose jamais, par famille : lecture seule (la
+/// liste vit dans Vision2 ; un essai la compare à celle du serveur).
+/// « google.* » : tous les pays.
+const Map<String, List<String>> kBannisDuProgramme = <String, List<String>>{
+  'site de vidéos (un autre robot, ou aucun)': <String>[
+    'youtube.com', 'youtu.be', 'youtube-nocookie.com', 'bilibili.com',
+    'bilibili.tv', 'b23.tv', 'rutube.ru', 'twitch.tv', 'tiktok.com',
+    'vimeo.com', 'dailymotion.com', 'nicovideo.jp',
+  ],
+  'archive ou cache': <String>[
+    'archive.org', 'archive.ph', 'archive.today', 'archive.is', 'archive.li',
+    'archive.vn', 'archive.md', 'archive.fo', 'webcache.googleusercontent.com',
+    'cachedview.nl', 'translate.goog', 'jina.ai',
+  ],
+  'site qui interdit les robots': <String>[
+    'reddit.com', 'redd.it', 'zhihu.com', 'x.com', 'twitter.com',
+    'instagram.com',
+  ],
+  'réseau social ou grande marque': <String>[
+    'facebook.com', 'discord.com', 'discord.gg', 'pinterest.com', 'google.*',
+    'apple.com', 'microsoft.com', 'cloudflare.com', 'gstatic.com', 'amazon.*',
+    'mygamingtips.com',
+  ],
+};
+
 /// Gestes de décision du panneau (« candidat » n'en est pas un).
 const List<String> kGestesAnnuaire = <String>['actif', 'a_verifier', 'ignore'];
 
@@ -164,6 +193,11 @@ class LigneAnnuaire {
     );
   }
 
+  /// P10 §79 (choix 2191) : ignorée par un humain — plus jamais proposée. Une
+  /// unité ignorée par le Scruteur seul l'est encore.
+  bool get ignoreeParHumain =>
+      etat == 'ignore' && (origine == 'manuel' || origine == 'liste_fixe');
+
   /// Décisions possibles : état, origine et interrogation connus (sinon le
   /// serveur rendrait « illisible ») et pas d'une autre version.
   bool get decidable =>
@@ -274,6 +308,7 @@ String filtreLabel(String? etat) => switch (etat) {
   'a_verifier' => 'À vérifier',
   'actif' => 'Actifs',
   'ignore' => 'Ignorés',
+  kFiltreBannis => 'Bannis',
   _ => etat,
 };
 
@@ -347,10 +382,11 @@ String _u(String unite) => '« ${oneLinePreview(unite, max: 80)} »';
 
 String _motif(String? motif) => switch (motif) {
   'adresse' => 'ce texte ne donne pas d’unité',
-  'exclu' => 'site exclu de l’annuaire',
-  'video' => 'site de vidéos',
-  'archive' => 'site d’archives ou de cache',
-  'interdit' => 'site interdit',
+  // P10 §79 : ces quatre sont dans la vue « Bannis ».
+  'exclu' => 'site déjà banni par le programme',
+  'video' => 'site de vidéos, déjà banni par le programme',
+  'archive' => 'site d’archives ou de cache, déjà banni par le programme',
+  'interdit' => 'site interdit, déjà banni par le programme',
   'liste_fixe' => 'unité de la liste fixe : elle ne s’ajoute pas ici',
   null => 'motif non donné',
   _ => 'motif « ${oneLinePreview(motif, max: 60)} »',

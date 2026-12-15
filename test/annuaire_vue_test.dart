@@ -199,7 +199,7 @@ void main() {
       final AnnuaireVue v = vue();
       expect(await v.ajouter('video.example'), isFalse);
       expect(sync.listes, 0);
-      expect(v.message, 'Ajout refusé : site de vidéos.');
+      expect(v.message, 'Ajout refusé : site de vidéos, déjà banni par le programme.');
       expect(v.messageErreur, isTrue);
       sync.geste = (_, _) async => const ReponseGesteAnnuaire(issue: 'fait', unite: 'b.example');
       expect(await v.ajouter(' https://b.example/x '), isTrue);

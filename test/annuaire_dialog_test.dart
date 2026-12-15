@@ -213,7 +213,7 @@ void main() {
     await tester.enterText(find.byKey(const Key('annuaire_ajout')), 'video.example');
     await tester.tap(find.widgetWithText(FilledButton, 'Ajouter'));
     await tester.pumpAndSettle();
-    expect(find.text('Ajout refusé : site de vidéos.'), findsOneWidget);
+    expect(find.textContaining('Ajout refusé : site de vidéos'), findsOneWidget);
     expect(tester.widget<TextField>(find.byKey(const Key('annuaire_ajout'))).controller!.text, 'video.example');
     sync.geste = (_, _) async => const ReponseGesteAnnuaire(issue: 'fait', unite: 'b.example');
     await tester.enterText(find.byKey(const Key('annuaire_ajout')), ' https://b.example/x');

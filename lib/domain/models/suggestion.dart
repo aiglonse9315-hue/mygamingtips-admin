@@ -289,6 +289,10 @@ class AiRecommendation {
   final int? youtubeViews;
   final int? youtubeLikes;
   final String? youtubeTitle;
+
+
+  /// Date de publication lue par Sentinelle, quelle que soit la plateforme
+  /// (nom gardé d'avant P10 §79 : [_datePublication]).
   final DateTime? youtubePublishedAt;
   final DateTime? analyzedAt;
 
@@ -451,6 +455,27 @@ class AiRecommendation {
     ].join(' · ')}';
   }
 
+  /// P10 §79 (choix 2200) : Sentinelle range la date sous la clé de la
+  /// plateforme ; seule celle de YouTube était lue, et une page web, RUTUBE ou
+  /// bilibili validés prenaient la date du jour.
+  static DateTime? _datePublication(Map<String, dynamic> json) {
+    for (final String cle in const <String>[
+      'youtube_published_at',
+      'rutube_published_at',
+      'bili_published_at',
+      'web_published_at',
+    ]) {
+      final Object? v = json[cle];
+      final DateTime? d = v is String ? DateTime.tryParse(v) : null;
+      if (d == null) continue;
+      // Sans fuseau : lue en UTC, comme Check, jamais à l'heure du PC.
+      return d.isUtc
+          ? d
+          : DateTime.utc(d.year, d.month, d.day, d.hour, d.minute, d.second);
+    }
+    return null;
+  }
+
   factory AiRecommendation.fromJson(Map<String, dynamic> json) {
     // L7-DEC-07 : seul un nombre est une confiance lue (comme le cœur).
     final Object? confidence = json['confidence'];
@@ -471,8 +496,7 @@ class AiRecommendation {
       youtubeViews: json['youtube_views'] as int?,
       youtubeLikes: json['youtube_likes'] as int?,
       youtubeTitle: json['youtube_title'] as String?,
-      youtubePublishedAt:
-          DateTime.tryParse(json['youtube_published_at'] as String? ?? ''),
+      youtubePublishedAt: _datePublication(json),
       analyzedAt: DateTime.tryParse(json['analyzed_at'] as String? ?? ''),
       needsGameCreation: json['needs_game_creation'] as bool? ?? false,
       // L6 : seul `true` compte (comme `p5CandidateClassOf` du cœur).

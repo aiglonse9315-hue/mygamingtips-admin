@@ -3039,7 +3039,8 @@ class StoreController extends ChangeNotifier {
   /// Détermine la date de publication pour l'insertion d'un contenu.
   ///
   /// Priorité :
-  /// 1. Date de publication YouTube (récupérée par Sentinelle)
+  /// 1. Date de publication lue par Sentinelle (YouTube, RUTUBE, bilibili ou
+  ///    page web : P10 §79)
   /// 2. null (la base utilisera now() par défaut)
   static DateTime? _dateForInsertion(Suggestion s) {
     return s.aiRecommendation?.youtubePublishedAt;

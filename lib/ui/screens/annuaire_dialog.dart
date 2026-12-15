@@ -80,7 +80,10 @@ class _AnnuaireDialogState extends State<AnnuaireDialog> {
 
   Future<void> _ajouter() async {
     final String saisie = _ajout.text;
-    if (await _vue.ajouter(saisie) && mounted && _ajout.text == saisie) {
+    final bool ok = _vue.bannis
+        ? await _vue.bannir(saisie)
+        : await _vue.ajouter(saisie);
+    if (ok && mounted && _ajout.text == saisie) {
       _ajout.clear();
     }
   }
@@ -188,11 +191,13 @@ class _AnnuaireDialogState extends State<AnnuaireDialog> {
                 key: const Key('annuaire_ajout'),
                 controller: _ajout,
                 maxLength: kAnnuaireSaisieMax,
-                decoration: const InputDecoration(
-                  labelText: 'Ajouter une unité (exemple.com)',
+                decoration: InputDecoration(
+                  labelText: _vue.bannis
+                      ? 'Bannir un site (exemple.com)'
+                      : 'Ajouter une unité (exemple.com)',
                   isDense: true,
                   counterText: '',
-                  border: OutlineInputBorder(),
+                  border: const OutlineInputBorder(),
                 ),
                 onSubmitted: occupe ? null : (_) => _ajouter(),
               ),
@@ -200,8 +205,11 @@ class _AnnuaireDialogState extends State<AnnuaireDialog> {
             const SizedBox(width: 8),
             FilledButton.icon(
               onPressed: occupe ? null : _ajouter,
-              icon: const Icon(Icons.add_rounded, size: 18),
-              label: const Text('Ajouter'),
+              icon: Icon(
+                _vue.bannis ? Icons.block_rounded : Icons.add_rounded,
+                size: 18,
+              ),
+              label: Text(_vue.bannis ? 'Bannir' : 'Ajouter'),
             ),
           ],
         ),
@@ -216,7 +224,11 @@ class _AnnuaireDialogState extends State<AnnuaireDialog> {
                   : (String? e) =>
                         _vue.filtrer(etat: e, recherche: _recherche.text),
               items: <DropdownMenuItem<String?>>[
-                for (final String? e in <String?>[null, ...kEtatsAnnuaire])
+                for (final String? e in <String?>[
+                  null,
+                  ...kEtatsAnnuaire,
+                  kFiltreBannis,
+                ])
                   DropdownMenuItem<String?>(
                     value: e,
                     child: Text(filtreLabel(e)),
@@ -283,6 +295,7 @@ class _AnnuaireDialogState extends State<AnnuaireDialog> {
     if (_vue.chargement && _vue.lignes.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
+    if (_vue.bannis) return _listeBannis(occupe);
     if (_vue.lignes.isEmpty) {
       return Center(
         child: Text(
@@ -298,15 +311,48 @@ class _AnnuaireDialogState extends State<AnnuaireDialog> {
       itemBuilder: (_, int i) {
         // Ligne capturée à l'affichage : un geste vise toujours la ligne vue.
         final LigneAnnuaire l = _vue.lignes[i];
-        return AnnuaireLigneTile(
-          ligne: l,
-          principal: _vue.principal,
-          occupe: occupe,
-          onDecider: (String e) => _vue.decider(l, e),
-          onSupprimer: () => _supprimer(l),
-          onAjouterContenu: () => _ajouterContenu(l),
-        );
+        return _tuile(l, occupe);
       },
+    );
+  }
+
+  Widget _tuile(LigneAnnuaire l, bool occupe) => AnnuaireLigneTile(
+    ligne: l,
+    principal: _vue.principal,
+    occupe: occupe,
+    onDecider: (String e) => _vue.decider(l, e),
+    onSupprimer: () => _supprimer(l),
+    onAjouterContenu: () => _ajouterContenu(l),
+  );
+
+  /// Vue « Bannis » (P10 §79, choix 2191) : les sites ignorés par un humain,
+  /// puis la liste du programme, en lecture seule.
+  Widget _listeBannis(bool occupe) {
+    const TextStyle titre = TextStyle(fontWeight: FontWeight.bold);
+    const TextStyle petit = TextStyle(fontSize: 12, color: Colors.grey);
+    return ListView(
+      key: const Key('annuaire_bannis'),
+      children: <Widget>[
+        const Text(
+          'Le Scruteur ne propose jamais ces sites (les vidéos passent par '
+          'Vision). Un changement fait ici arrive dans Vision2 après « Synchro '
+          'annuaire ».',
+          style: petit,
+        ),
+        const SizedBox(height: 8),
+        Text('Tes sites ignorés (${_vue.total})', style: titre),
+        if (_vue.lignes.isEmpty && _vue.erreurListe == null)
+          const Text('Aucun site ignoré dans cette vue.', style: petit),
+        for (final LigneAnnuaire l in _vue.lignes) _tuile(l, occupe),
+        const SizedBox(height: 12),
+        const Text('Liste du programme (lecture seule)', style: titre),
+        for (final MapEntry<String, List<String>> f
+            in kBannisDuProgramme.entries)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: SelectableText('${f.key} : ${f.value.join(', ')}'),
+          ),
+      ],
     );
   }
 
@@ -407,7 +453,9 @@ class AnnuaireLigneTile extends StatelessWidget {
             children: <Widget>[
               if (l.decidable)
                 for (final String g in kGestesAnnuaire)
-                  if (l.etat != g)
+                  // Ignoré par le Scruteur seul : encore proposé, donc encore
+                  // à ignorer par le propriétaire.
+                  if (l.etat != g || (g == 'ignore' && !l.ignoreeParHumain))
                     OutlinedButton(
                       onPressed: occupe ? null : () => onDecider(g),
                       child: Text(gesteLabel(g)),
@@ -446,7 +494,10 @@ class AnnuaireLigneTile extends StatelessWidget {
         ? (Colors.grey, 'autre version')
         : switch (l.etat) {
             'actif' => (AppColors.neonGreen, 'actif'),
-            'ignore' => (Colors.grey, 'ignoré'),
+            'ignore' => (
+              Colors.grey,
+              l.ignoreeParHumain ? 'ignoré par toi' : 'ignoré par le Scruteur',
+            ),
             'a_verifier' => (AppColors.categoryLink, 'à vérifier'),
             'candidat' => (AppColors.plusGold, 'candidat'),
             _ => (Colors.orange, 'illisible'),

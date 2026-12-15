@@ -11,6 +11,7 @@ import '../../domain/models/content.dart';
 import '../../domain/models/game.dart';
 import '../../state/store_controller.dart';
 import '../widgets/admin_data_table.dart';
+import '../widgets/choix_date.dart';
 import '../widgets/stat_card.dart' show StatusBadge;
 import '../widgets/confirm_dialog.dart';
 
@@ -913,7 +914,7 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
               // Check ne la recherchera plus).
               InkWell(
                 onTap: () async {
-                  final picked = await showDatePicker(
+                  final picked = await choisirDate(
                     context: context,
                     initialDate: _publishedAt ?? DateTime.now(),
                     firstDate: DateTime(2000),
@@ -947,7 +948,7 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
               // Date « Ajouté le » (date d'insertion dans la base).
               InkWell(
                 onTap: () async {
-                  final picked = await showDatePicker(
+                  final picked = await choisirDate(
                     context: context,
                     initialDate: _createdAt ?? DateTime.now(),
                     firstDate: DateTime(2000),

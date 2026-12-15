@@ -76,7 +76,12 @@ class AnnuaireVue extends ChangeNotifier {
 
   bool get occupe => chargement || gesteEnCours;
 
-  int get pages => total == 0 ? 1 : (total + kAnnuairePageSize - 1) ~/ kAnnuairePageSize;
+  /// Vue « Bannis » (P10 §79, choix 2191) : d'un seul tenant, sans pages.
+  bool get bannis => etat == kFiltreBannis;
+
+  int get pages => bannis || total == 0
+      ? 1
+      : (total + kAnnuairePageSize - 1) ~/ kAnnuairePageSize;
 
   void _notifier() {
     if (!_fini) notifyListeners();
@@ -110,11 +115,13 @@ class AnnuaireVue extends ChangeNotifier {
     erreurListe = null;
     _notifier();
     try {
-      final r = await sync.fetchAnnuaireLignes(
-        etat: etat,
-        recherche: recherche,
-        page: p,
-      );
+      final r = bannis
+          ? await _chargerBannis(() => seq != _seq || _fini)
+          : await sync.fetchAnnuaireLignes(
+              etat: etat,
+              recherche: recherche,
+              page: p,
+            );
       if (seq != _seq || _fini) return;
       if (r.lignes.isEmpty && r.total > 0 && p > 0 && !relance) {
         await charger((r.total - 1) ~/ kAnnuairePageSize, relance: true);
@@ -144,6 +151,31 @@ class AnnuaireVue extends ChangeNotifier {
     }
   }
 
+  /// Toutes les unités « ignoré » du serveur, par pages de 200 (il ne sait pas
+  /// trier par origine), réduites à celles d'un humain. [perime] : un autre
+  /// chargement a pris la suite, plus rien n'est demandé.
+  Future<({List<LigneAnnuaire> lignes, int total})> _chargerBannis(
+    bool Function() perime,
+  ) async {
+    const int taille = 200;
+    final Map<String, LigneAnnuaire> parUnite = <String, LigneAnnuaire>{};
+    for (int p = 0; ; p++) {
+      final r = await sync.fetchAnnuaireLignes(
+        etat: 'ignore',
+        recherche: recherche,
+        page: p,
+        pageSize: taille,
+      );
+      for (final LigneAnnuaire l in r.lignes) {
+        if (l.ignoreeParHumain) parUnite[l.unite] = l;
+      }
+      if (perime() || (p + 1) * taille >= r.total) break;
+    }
+    final List<LigneAnnuaire> l = parUnite.values.toList()
+      ..sort((LigneAnnuaire a, LigneAnnuaire b) => a.unite.compareTo(b.unite));
+    return (lignes: l, total: l.length);
+  }
+
   void _poserServeurAncien() {
     if (_fini) return;
     lignes = const <LigneAnnuaire>[];
@@ -171,6 +203,42 @@ class AnnuaireVue extends ChangeNotifier {
       () => sync.addAnnuaire(saisie),
     );
     return r != null && (r.issue == 'fait' || r.issue == 'deja');
+  }
+
+  /// P10 §79 (choix 2191) : bannit un site, connu ou non — le serveur ne sait
+  /// qu'ajouter une unité active, puis la passer « ignoré ». Rend vrai si la
+  /// saisie peut être effacée.
+  Future<bool> bannir(String saisie) async {
+    if (saisie.trim().isEmpty) return false;
+    // Déjà banni : rien à envoyer (l'ajout le rendrait actif un instant).
+    final String unite = saisie.trim().toLowerCase();
+    if (bannis && lignes.any((LigneAnnuaire l) => l.unite == unite)) {
+      message = 'Ce site est déjà dans tes bannis.';
+      messageErreur = false;
+      _notifier();
+      return true;
+    }
+    bool ajoutee = false;
+    final ReponseGesteAnnuaire? r = await _geste(
+      GesteAnnuaire.decision,
+      saisie,
+      () async {
+        final ReponseGesteAnnuaire a = await sync.addAnnuaire(saisie);
+        final String? unite = a.unite;
+        if ((a.issue != 'fait' && a.issue != 'deja') || unite == null) return a;
+        ajoutee = true;
+        return sync.decideAnnuaire(unite, 'ignore');
+      },
+      etat: 'ignore',
+    );
+    final bool ok = r != null && (r.issue == 'fait' || r.issue == 'deja');
+    if (ajoutee && !ok) {
+      message = 'Site ajouté à l’annuaire, mais PAS encore banni : refais '
+          '« Bannir ».';
+      messageErreur = true;
+      _notifier();
+    }
+    return ok;
   }
 
   Future<void> supprimer(LigneAnnuaire l) => _geste(
