@@ -17,7 +17,19 @@ import '../widgets/confirm_dialog.dart';
 
 /// Gestion des contenus : liste filtrable + ajout manuel + édition titre + suppression.
 class ContentsScreen extends StatefulWidget {
-  const ContentsScreen({super.key});
+  const ContentsScreen({
+    super.key,
+    this.vises = const <String>{},
+    this.onToutMontrer,
+  });
+
+  /// P10 C11 (conception P10 §80, choix 2228) : contenus à décider, envoyés
+  /// par Vision2 (identifiants en minuscules) ; non vide : eux seuls, sous un
+  /// bandeau.
+  final Set<String> vises;
+
+  /// « Tout montrer » du bandeau.
+  final VoidCallback? onToutMontrer;
 
   @override
   State<ContentsScreen> createState() => _ContentsScreenState();
@@ -69,6 +81,12 @@ class _ContentsScreenState extends State<ContentsScreen> {
     final bool isOwner = context.watch<AuthController>().isOwner;
 
     List<Content> list = store.contents.where((c) => c.validated).toList();
+    if (widget.vises.isNotEmpty) {
+      list = list
+          .where((c) => widget.vises.contains(c.id.toLowerCase()))
+          .toList();
+    }
+    final int visesLa = list.length;
 
     // ── Filtres ──
     if (_gameFilter != null) {
@@ -143,6 +161,15 @@ class _ContentsScreenState extends State<ContentsScreen> {
               ),
               value: store.categorieModOuverte,
               onChanged: store.setCategorieModOuverte,
+            ),
+          if (widget.vises.isNotEmpty)
+            _BandeauVises(
+              demandes: widget.vises.length,
+              la: visesLa,
+              // Avant la première lecture, rien ne dit qu'un contenu manque.
+              lu: store.sync == null ||
+                  store.lastSyncFor(const {SyncDataset.contents}) != null,
+              onToutMontrer: widget.onToutMontrer,
             ),
           const SizedBox(height: 16),
           // Barre de recherche
@@ -334,23 +361,27 @@ class _ContentsScreenState extends State<ContentsScreen> {
                               : Colors.red,
                         ),
                       ),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
+                      // P10 C11 (Q4) : fenêtre étroite, les boutons passent à la
+                      // ligne ; « Supprimer » sortait du tableau.
+                      Wrap(
                         children: [
                           // Check manuel : marque le contenu vérifié à la
                           // main → le bot Check ne le reprendra plus jamais
-                          // (migration 0053). Inactif si déjà vérifié.
+                          // (migration 0053). Inactif si déjà vérifié à la
+                          // main ; P10 C11 (choix 2228) : permis après le bot,
+                          // dont le « vérifié » n'empêche pas un robot de
+                          // l'effacer.
                           IconButton(
-                            tooltip: c.checkedAt != null
-                                ? 'Déjà vérifié'
+                            tooltip: c.manualCheck
+                                ? 'Déjà vérifié à la main'
                                 : 'Marquer vérifié (manuel)',
                             icon: const Icon(
                                 Icons.check_circle_outline_rounded,
                                 size: 20),
-                            color: c.checkedAt != null
+                            color: c.manualCheck
                                 ? Colors.green.withValues(alpha: 0.4)
                                 : Colors.green,
-                            onPressed: c.checkedAt != null
+                            onPressed: c.manualCheck
                                 ? null
                                 : () => showDialog<void>(
                                       context: context,
@@ -358,7 +389,8 @@ class _ContentsScreenState extends State<ContentsScreen> {
                                         title: 'Marquer comme vérifié ?',
                                         message:
                                             '« ${c.displayTitle} » sera marqué vérifié manuellement. '
-                                            'Le bot Check ne le reprendra plus (dates, doublons, langues).',
+                                            'Le bot Check ne le reprendra plus (dates, doublons, langues), '
+                                            'et aucun robot ne l\'effacera.',
                                         confirmLabel: 'Marquer vérifié',
                                         onConfirm: () =>
                                             store.markContentChecked(c),
@@ -375,7 +407,11 @@ class _ContentsScreenState extends State<ContentsScreen> {
                             icon: const Icon(Icons.open_in_new_rounded,
                                 size: 18),
                             onPressed: () async {
-                              final uri = Uri.parse(c.url);
+                              // P10 C11 : une adresse sans « https:// » s'ouvre
+                              // aussi, comme dans Vision2.
+                              final uri = Uri.parse(c.url.contains('://')
+                                  ? c.url
+                                  : 'https://${c.url.trim()}');
                               if (await ul.canLaunchUrl(uri)) {
                                 await ul.launchUrl(uri,
                                     mode: ul.LaunchMode
@@ -595,6 +631,46 @@ class _ContentsScreenState extends State<ContentsScreen> {
       '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
 }
 
+/// P10 C11 (choix 2228) : bandeau des contenus envoyés par Vision2.
+class _BandeauVises extends StatelessWidget {
+  const _BandeauVises({
+    required this.demandes,
+    required this.la,
+    required this.lu,
+    required this.onToutMontrer,
+  });
+
+  final int demandes;
+
+  /// Contenus demandés encore au catalogue.
+  final int la;
+
+  /// Le catalogue a été lu depuis l'ouverture.
+  final bool lu;
+  final VoidCallback? onToutMontrer;
+
+  @override
+  Widget build(BuildContext context) => Card(
+        key: const Key('contenus-vises'),
+        margin: const EdgeInsets.only(top: 12),
+        child: ListTile(
+          title: Text(
+            'Contenus à regarder, envoyés par Vision2 : $demandes'
+            '${lu && la < demandes ? ' — absents du catalogue : ${demandes - la}' : ''}',
+          ),
+          subtitle: const Text(
+            'Ouvrez la page, puis supprimez le contenu, modifiez-le, ou '
+            'marquez-le vérifié (seul ce choix le protège des robots). Rien '
+            'n\'est compté dans leurs plafonds.',
+          ),
+          trailing: TextButton(
+            onPressed: onToutMontrer,
+            child: const Text('Tout montrer'),
+          ),
+        ),
+      );
+}
+
 /// Menu déroulant de filtre stylé.
 class _FilterChip extends StatelessWidget {
   const _FilterChip({
@@ -809,11 +885,14 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
         onChanged: (v) => setState(() => _videoLanguage = v),
       );
 
-  void _save() {
+  /// [verifier] (P10 C11, choix 2228) : marque aussi le contenu vérifié à la
+  /// main, seulement si la modification est enregistrée.
+  Future<void> _save({bool verifier = false}) async {
     final StoreController store = context.read<StoreController>();
     final String url = _url.text.trim();
     if (url.isEmpty || _gameId == null) return;
 
+    final List<Future<bool>> ecritures = <Future<bool>>[];
     if (widget.content == null) {
       store.addContent(
         gameId: _gameId!,
@@ -826,14 +905,14 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
     } else {
       // Édition : met à jour le titre, l'URL, le jeu et la catégorie.
       // Les dates passent par updateContentDates ci-dessous (flag manuel).
-      store.updateContent(
+      ecritures.add(store.updateContent(
         widget.content!,
         titleAdmin: _title.text,
         url: url,
         category: _category,
         gameId: _gameId,
         videoLanguage: _videoLanguage,
-      );
+      ));
       // Dates saisies MANUELLEMENT : persistance dédiée (contents/update-date
       // avec manual:true → manual_date=true, le bot Check n'y touchera plus).
       // Avant le 28/08, la date modifiée ici était silencieusement perdue
@@ -843,14 +922,17 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
           _publishedAt != null && _publishedAt != orig.publishedAt;
       final creChanged = _createdAt != null && _createdAt != orig.createdAt;
       if (pubChanged || creChanged) {
-        store.updateContentDates(
+        ecritures.add(store.updateContentDates(
           orig,
           publishedAt: pubChanged ? _publishedAt : null,
           createdAt: creChanged ? _createdAt : null,
-        );
+        ));
       }
     }
     Navigator.pop(context);
+    if (verifier && !(await Future.wait(ecritures)).contains(false)) {
+      await store.markContentChecked(widget.content!);
+    }
   }
 
   @override
@@ -1054,6 +1136,12 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
           onPressed: () => Navigator.pop(context),
           child: const Text('Annuler'),
         ),
+        if (edit && !widget.content!.manualCheck)
+          OutlinedButton(
+            key: const Key('contenu-enregistrer-verifie'),
+            onPressed: () => _save(verifier: true),
+            child: const Text('Enregistrer et marquer vérifié'),
+          ),
         FilledButton(
           onPressed: _save,
           child: Text(edit ? 'Enregistrer' : 'Ajouter'),

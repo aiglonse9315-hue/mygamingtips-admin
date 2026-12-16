@@ -7,9 +7,12 @@ import 'core/auth/auth_controller.dart';
 import 'core/auth/auth_service.dart';
 import 'data/store.dart';
 import 'data/supabase_sync.dart';
+import 'domain/contenus_vises.dart';
 import 'state/store_controller.dart';
 
 Future<void> main() async {
+  // P10 C11 (choix 2228) : lus AVANT Flutter, qui remet l'adresse à « #/ ».
+  final Set<String> vises = contenusVises(Uri.base);
   WidgetsFlutterBinding.ensureInitialized();
 
   // NOTE : l'initialisation de Supabase au démarrage est désactivée pour le
@@ -115,7 +118,7 @@ Future<void> main() async {
           value: storeController,
         ),
       ],
-      child: const MgtAdminApp(),
+      child: MgtAdminApp(contenusVises: vises),
     ),
   );
 }

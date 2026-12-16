@@ -1230,8 +1230,8 @@ class StoreController extends ChangeNotifier {
   /// [videoLanguage] (P10 L5, choix 1424) : langue choisie, null =
   /// « Aucune » (efface) ; comparée par [langueDes12] à celle de [content]
   /// (reçu à l'ouverture du dialogue), la provenance `admin` ne part que si
-  /// elle change.
-  Future<void> updateContent(
+  /// elle change. Rend faux si rien n'est enregistré (refus, erreur).
+  Future<bool> updateContent(
     Content content, {
     required String titleAdmin,
     required String url,
@@ -1240,7 +1240,7 @@ class StoreController extends ChangeNotifier {
     String? gameId,
     String? videoLanguage,
   }) async {
-    if (_refuseCategorieInconnue(content)) return;
+    if (_refuseCategorieInconnue(content)) return false;
     final Content previous = _contents.firstWhere(
       (c) => c.id == content.id,
       orElse: () => content,
@@ -1268,10 +1268,11 @@ class StoreController extends ChangeNotifier {
         .toList();
     _store.saveContents(_contents);
     notifyListeners();
-    if (sync == null) return;
+    if (sync == null) return true;
     final updated = _contents.firstWhere((c) => c.id == content.id);
     try {
       await sync!.upsertContent(updated, langueAdmin: langueChangee);
+      return true;
     } catch (e) {
       // Rollback.
       _contents = _contents
@@ -1280,23 +1281,24 @@ class StoreController extends ChangeNotifier {
       _store.saveContents(_contents);
       if (_isAuthError(e)) {
         onAuthError?.call();
-        return;
+        return false;
       }
       lastActionError = 'Contenu non modifié (erreur serveur) : $e';
       notifyListeners();
+      return false;
     }
   }
 
   /// Met à jour les dates d'un contenu saisies MANUELLEMENT par l'admin
   /// (« Publié le » / « Ajouté le »). Update optimiste + appel EF
   /// (manual:true → manual_date=true : le bot Check ne retouchera plus
-  /// jamais ces dates — migration 0053).
-  Future<void> updateContentDates(
+  /// jamais ces dates — migration 0053). Rend faux si rien n'est enregistré.
+  Future<bool> updateContentDates(
     Content content, {
     DateTime? publishedAt,
     DateTime? createdAt,
   }) async {
-    if (_refuseCategorieInconnue(content)) return;
+    if (_refuseCategorieInconnue(content)) return false;
     // Normalisation : showDatePicker renvoie minuit HEURE LOCALE ; stocké en
     // UTC, le jour peut décaler d'un jour à l'affichage. On force midi UTC,
     // le jour affiché reste alors celui choisi quel que soit le fuseau.
@@ -1321,13 +1323,14 @@ class StoreController extends ChangeNotifier {
         .toList();
     _store.saveContents(_contents);
     notifyListeners();
-    if (sync == null) return;
+    if (sync == null) return true;
     try {
       await sync!.updateContentDates(
         content.id,
         publishedAt: publishedAt,
         createdAt: createdAt,
       );
+      return true;
     } catch (e) {
       // Rollback.
       _contents = _contents
@@ -1336,10 +1339,11 @@ class StoreController extends ChangeNotifier {
       _store.saveContents(_contents);
       if (_isAuthError(e)) {
         onAuthError?.call();
-        return;
+        return false;
       }
       lastActionError = 'Dates non modifiées (erreur serveur) : $e';
       notifyListeners();
+      return false;
     }
   }
 
@@ -1387,12 +1391,10 @@ class StoreController extends ChangeNotifier {
     if (sync == null) return;
     try {
       await sync!.deleteContent(id);
-      // Resync ciblé contenus, en FULL : un DELETE n'est pas visible via le
-      // curseur updated_at (la ligne a disparu, pas été modifiée).
-      await syncFromSupabase(
-        datasets: const {SyncDataset.contents},
-        forceFull: true,
-      );
+      // P10 C11 (choix 2234) : changements seuls — la ligne est déjà retirée
+      // ici, et la synchro incrémentale lit les suppressions dans cache_ops.
+      // Avant, chaque suppression relisait tout le catalogue.
+      await syncFromSupabase(datasets: const {SyncDataset.contents});
     } catch (e) {
       // Rollback.
       _contents = backup;
@@ -4860,8 +4862,18 @@ class StoreController extends ChangeNotifier {
         _contents = byId.values.toList();
       }
       // Suppressions serveur : journal cache_ops (op='remove') → retrait des
-      // contenus locaux dont l'URL correspond (comparaison exacte).
-      await _applyCacheOpsRemovals();
+      // contenus locaux dont l'URL correspond (comparaison exacte). P10 C11
+      // (choix 2234) : ce journal ne nomme que l'adresse — un autre contenu au
+      // même lien (autre jeu) part alors à tort ; compte différent de celui du
+      // serveur, ou pas rendu : tout relire.
+      if (await _applyCacheOpsRemovals()) {
+        final int auServeur = await sync!.fetchTableCount('contents');
+        final int ici =
+            _contents.where((c) => c.validated && _isUuid(c.id)).length;
+        if (auServeur != ici) {
+          return _syncContents(forceFull: true);
+        }
+      }
     } else {
       final int count = await sync!.fetchTableCount('contents');
       final r = await _fetchPaged<Content>(
@@ -4892,8 +4904,10 @@ class StoreController extends ChangeNotifier {
 
   /// Applique les retraits du journal cache_ops aux contenus locaux.
   /// Non critique : un échec ne bloque pas la sync contenus (le prochain
-  /// passage rattrapera, le curseur cache_ops n'ayant pas avancé).
-  Future<void> _applyCacheOpsRemovals() async {
+  /// passage rattrapera, le curseur cache_ops n'ayant pas avancé). Rend vrai
+  /// si le journal a fait quitter la liste à un contenu.
+  Future<bool> _applyCacheOpsRemovals() async {
+    bool retire = false;
     try {
       final cached = _store.loadCursor(_cacheOpsCursorName);
       final bool valid =
@@ -4904,9 +4918,11 @@ class StoreController extends ChangeNotifier {
         since: valid ? cached.value : null,
       );
       if (r.removedUrls.isNotEmpty) {
+        final int avant = _contents.length;
         _contents = _contents
             .where((c) => !r.removedUrls.contains(c.url))
             .toList();
+        retire = _contents.length < avant;
       }
       if (r.maxCreatedAt != null) {
         _store.saveCursor(
@@ -4923,6 +4939,7 @@ class StoreController extends ChangeNotifier {
     } catch (e) {
       debugPrint('cache-ops/list échec (non critique): $e');
     }
+    return retire;
   }
 
   /// Dataset suggestions d'un mode : full (remplacement de la liste) ou

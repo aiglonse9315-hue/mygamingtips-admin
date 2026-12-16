@@ -33,14 +33,19 @@ import 'trusted_channels_screen.dart';
 /// Gère la navigation entre les 4 sections et le garde d'authentification :
 /// si l'utilisateur n'est pas connecté, on affiche l'écran de login.
 class AdminShell extends StatefulWidget {
-  const AdminShell({super.key});
+  const AdminShell({super.key, this.contenusVises = const <String>{}});
+
+  /// P10 C11 (choix 2228) : contenus à décider, demandés par l'adresse ; non
+  /// vide : le panneau s'ouvre sur « Contenus », sur eux seuls.
+  final Set<String> contenusVises;
 
   @override
   State<AdminShell> createState() => _AdminShellState();
 }
 
 class _AdminShellState extends State<AdminShell> {
-  String _route = '/dashboard';
+  late Set<String> _vises = widget.contenusVises;
+  late String _route = _vises.isEmpty ? '/dashboard' : '/contents';
   bool _loadingAfterLogin = false;
 
   static const List<NavItem> _items = [
@@ -229,9 +234,12 @@ class _AdminShellState extends State<AdminShell> {
         // dataset synchronisé → pas de badge de fraîcheur pour cette route.
         return const TrustedChannelsScreen();
       case '/contents':
-        return const _DatasetGate(
-          datasets: {SyncDataset.contents, SyncDataset.games},
-          child: ContentsScreen(),
+        return _DatasetGate(
+          datasets: const {SyncDataset.contents, SyncDataset.games},
+          child: ContentsScreen(
+            vises: _vises,
+            onToutMontrer: () => _go('/contents'),
+          ),
         );
       case '/suggestions':
         return _DatasetGate(
@@ -295,10 +303,11 @@ class _AdminShellState extends State<AdminShell> {
   }
 
   /// Navigation simple (barre latérale, liens) : efface le paramètre de
-  /// « Modération ».
+  /// « Modération » et celui de « Contenus ».
   void _go(String route) => setState(() {
     _route = route;
     _moderationFocus = null;
+    _vises = const <String>{};
   });
 
   /// Charge les datasets du dashboard après login puis masque l'écran de
