@@ -105,8 +105,13 @@ class _ContentsScreenState extends State<ContentsScreen> {
     }
     if (_search.isNotEmpty) {
       final q = _search.toLowerCase();
+      // P10 C13 (Q8 « A ») : le titre, ou un morceau de l'adresse telle
+      // qu'en base (un lien collé en entier n'est trouvé que s'il est écrit
+      // pareil).
       list = list
-          .where((c) => c.displayTitle.toLowerCase().contains(q))
+          .where((c) =>
+              c.displayTitle.toLowerCase().contains(q) ||
+              c.url.toLowerCase().contains(q))
           .toList();
     }
 
@@ -181,7 +186,7 @@ class _ContentsScreenState extends State<ContentsScreen> {
             }),
             decoration: InputDecoration(
               isDense: true,
-              hintText: 'Rechercher un contenu…',
+              hintText: 'Rechercher un contenu (titre ou morceau d\'adresse)…',
               prefixIcon: const Icon(Icons.search_rounded),
               border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(10)),
