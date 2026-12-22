@@ -1680,9 +1680,8 @@ void main() {
     await _unmount(tester);
   });
 
-  testWidgets('P10 L0c : avis MoD (category_v 3, categorie_fine « mod ») — '
-      'MoD fermé : « Patch · MoD plus tard » affiché et `guides` envoyé ; '
-      'MoD ouvert : « MoD » affiché et `mods` envoyé ; avis sans '
+  testWidgets('P10 L0c, C14 : avis MoD (category_v 3, categorie_fine « mod ») '
+      '— « MoD » affiché et `mods` envoyé (MoD toujours ouvert) ; avis sans '
       'categorie_fine : « Patch · à vérifier »', (WidgetTester tester) async {
     const Map<String, Object?> avisMod = <String, Object?>{
       'suggested_category': 'guides',
@@ -1705,8 +1704,7 @@ void main() {
       });
     }
 
-    // MoD fermé (défaut).
-    final Suggestion ferme = _analyzed(
+    final Suggestion mod = _analyzed(
       'https://www.youtube.com/watch?v=MMMMMMMMMM1',
       'Mod 1',
       ai: avisMod,
@@ -1719,12 +1717,12 @@ void main() {
         'category_v': 3,
       },
     );
-    StoreController store = await _mount(
+    final StoreController store = await _mount(
       tester,
-      <Suggestion>[ferme, aVerifier],
+      <Suggestion>[mod, aVerifier],
     );
-    expect(store.categorieModOuverte, isFalse);
-    expect(find.text('Patch · MoD plus tard'), findsOneWidget);
+    expect(find.textContaining('MoD plus tard'), findsNothing);
+    expect(find.text('MoD'), findsWidgets);
     expect(find.text('Patch · à vérifier'), findsOneWidget);
     await toutValider(store.sync! as _Sync, 2);
     final Map<String, String> envoyees = <String, String>{
@@ -1732,34 +1730,15 @@ void main() {
         m['id'] as String: m['category'] as String,
     };
     expect(envoyees, <String, String>{
-      ferme.id: 'guides',
+      mod.id: 'mods',
       aVerifier.id: 'guides',
     });
     await _unmount(tester);
-
-    // MoD ouvert.
-    final Suggestion ouvert = _analyzed(
-      'https://www.youtube.com/watch?v=MMMMMMMMMM3',
-      'Mod 3',
-      ai: avisMod,
-    );
-    store = await _mount(tester, <Suggestion>[ouvert]);
-    store.setCategorieModOuverte(true);
-    await tester.pump();
-    expect(find.text('Patch · MoD plus tard'), findsNothing);
-    expect(find.text('MoD'), findsWidgets);
-    await toutValider(store.sync! as _Sync, 1);
-    expect(
-      (store.sync! as _Sync).batchItems.single['category'],
-      'mods',
-    );
-    await _unmount(tester);
   });
 
-  testWidgets('P10 L0c : dialogue « Ajouter manuellement » — avis MoD : '
-      'MoD fermé → Patch présélectionné (« MoD plus tard »), MoD absent de '
-      'la liste, `guides` envoyé ; MoD ouvert → MoD présélectionné et '
-      'envoyé', (WidgetTester tester) async {
+  testWidgets('P10 L0c, C14 : dialogue « Ajouter manuellement » — avis MoD : '
+      'MoD présélectionné sans note et envoyé ; MoD dans la liste ; Patch '
+      'choisi à la main → `guides` envoyé', (WidgetTester tester) async {
     Suggestion verif(int i) => _analyzed(
       'https://www.youtube.com/watch?v=VVVVVVVVVV$i',
       'Verif $i',
@@ -1800,24 +1779,22 @@ void main() {
     ContentCategory? choisie() =>
         tester.state<FormFieldState<ContentCategory>>(categorie).value;
 
-    // MoD fermé.
+    // Patch choisi à la main.
     await ouvrir(v1);
-    expect(choisie(), ContentCategory.guides);
-    expect(find.text('Présélection : MoD plus tard'), findsOneWidget);
+    expect(choisie(), ContentCategory.mods);
+    expect(find.textContaining('Présélection :'), findsNothing);
     await tester.ensureVisible(categorie);
     await tester.tap(categorie);
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('MoD'), findsNothing);
     expect(find.text('Links'), findsWidgets);
     await tester.tap(find.text('Patch').last);
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
+    expect(choisie(), ContentCategory.guides);
     await valider();
 
-    // MoD ouvert.
-    store.setCategorieModOuverte(true);
-    await tester.pump();
+    // Présélection gardée.
     await ouvrir(v2);
     expect(choisie(), ContentCategory.mods);
     expect(find.textContaining('Présélection :'), findsNothing);
@@ -1830,9 +1807,8 @@ void main() {
     await _unmount(tester);
   });
 
-  testWidgets('P10 L0c : contrôleur — un choix `mods` (valeur gardée, '
-      'lot) ou, sans choix, un avis MoD part en `guides` tant que MoD est '
-      'fermé, en `mods` sinon', (
+  testWidgets('P10 L0c, C14 : contrôleur — un choix `mods` (valeur gardée, '
+      'lot) ou, sans choix, un avis MoD part en `mods`', (
     WidgetTester tester,
   ) async {
     Suggestion jeu(int i) => _analyzed(
@@ -1870,12 +1846,11 @@ void main() {
         );
     await accepter(g1);
     await accepter(g3, choix: false);
-    store.setCategorieModOuverte(true);
     await accepter(g2);
     await accepter(g4, choix: false);
     expect(sync.acceptedCategories, <String, String>{
-      g1.id: 'guides',
-      g3.id: 'guides',
+      g1.id: 'mods',
+      g3.id: 'mods',
       g2.id: 'mods',
       g4.id: 'mods',
     });

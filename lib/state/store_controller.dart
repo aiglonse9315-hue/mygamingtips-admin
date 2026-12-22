@@ -1107,28 +1107,6 @@ class StoreController extends ChangeNotifier {
           .toList()
         ..sort((a, b) => b.publishedAt.compareTo(a.publishedAt));
 
-  /// P10 L0c — interrupteur « Catégorie MoD ouverte » (propre au navigateur,
-  /// éteint par défaut ; allumé par le propriétaire en B4b).
-  bool get categorieModOuverte => _store.categorieModOuverte;
-
-  void setCategorieModOuverte(bool ouvert) {
-    _store.categorieModOuverte = ouvert;
-    notifyListeners();
-  }
-
-  /// P10 L0c — garde du contrôleur (relecture L0c-1) : `mods` part en
-  /// `guides` tant que MoD est fermé, sauf pour un contenu déjà MoD
-  /// ([actuelle]) ; l'interface ne le propose déjà pas.
-  ContentCategory _categorieEnvoyable(
-    ContentCategory c, {
-    ContentCategory? actuelle,
-  }) =>
-      c == ContentCategory.mods &&
-              !categorieModOuverte &&
-              actuelle != ContentCategory.mods
-          ? ContentCategory.guides
-          : c;
-
   /// P10 L0c — refuse d'écrire un contenu dont la catégorie est inconnue de
   /// ce panneau (avant : réécrite `links` sans bruit). Rend true si refusé.
   bool _refuseCategorieInconnue(Content content) {
@@ -1153,7 +1131,6 @@ class StoreController extends ChangeNotifier {
     String? imageUrl,
     String? videoLanguage,
   }) async {
-    category = _categorieEnvoyable(category);
     final bool isVideo = category == ContentCategory.video;
     final String? langue = langueDes12(videoLanguage);
     final Content content = Content(
@@ -1256,9 +1233,7 @@ class StoreController extends ChangeNotifier {
               ? c.copyWith(
                   titleAdmin: () => titleAdmin.trim(),
                   url: () => url.trim(),
-                  category: category == null
-                      ? null
-                      : _categorieEnvoyable(category, actuelle: c.category),
+                  category: category,
                   publishedAt: publishedAt,
                   gameId: gameId,
                   videoLanguage: langueChangee ? () => langue : null,
@@ -1498,7 +1473,6 @@ class StoreController extends ChangeNotifier {
     bool aliasCandidateChecked = false,
     String? videoLanguage,
   }) async {
-    category = _categorieEnvoyable(category);
     // Marque la suggestion comme acceptée localement (optimiste).
     _suggestions = _suggestions
         .map(
@@ -2576,14 +2550,13 @@ class StoreController extends ChangeNotifier {
   }
 
   /// P10 L0c — catégorie d'insertion d'une suggestion : le choix de l'admin
-  /// s'il est connu (`mods` → `guides` tant que MoD est fermé), sinon la
-  /// présélection unique, celle que montrent les tableaux et le dialogue.
+  /// s'il est connu, sinon la présélection unique, celle que montrent les
+  /// tableaux et le dialogue.
   ContentCategory _categorieDInsertion(Suggestion s, String? choix) =>
-      categorieChoisie(choix, modOuvert: categorieModOuverte) ??
+      categorieChoisie(choix) ??
       preselectionCategorie(
         s.aiRecommendation,
         estVideo: isVideoPlatformUrl(s.url),
-        modOuvert: categorieModOuverte,
       ).categorie;
 
   /// P10 L5 (choix 1423) — provenance de la langue [langue] envoyée à la

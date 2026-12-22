@@ -2,6 +2,7 @@
 // présélection de la catégorie d'insertion d'une suggestion analysée, pour
 // les tableaux de Sentinelle (« 99 % sûr », « À vérifier », « Jeux à
 // créer »), le dialogue de revue et les validations du contrôleur.
+// P10 C14 (Q1 « A ») : MoD est toujours ouvert (plus d'interrupteur).
 import 'models/category.dart';
 import 'models/suggestion.dart';
 
@@ -10,17 +11,12 @@ enum NotePreselection {
   aucune,
 
   /// Patch par défaut : l'avis ne dit pas si c'est un Patch ou un MoD.
-  aVerifier,
-
-  /// MoD proposé, enregistré en Patch tant que l'interrupteur « Catégorie
-  /// MoD ouverte » est éteint (le reclassement B4b le reprendra).
-  modPlusTard;
+  aVerifier;
 
   /// Texte court ajouté au libellé ; vide pour [aucune].
   String get texte => switch (this) {
     NotePreselection.aucune => '',
     NotePreselection.aVerifier => 'à vérifier',
-    NotePreselection.modPlusTard => 'MoD plus tard',
   };
 }
 
@@ -35,20 +31,11 @@ enum NotePreselection {
 ({ContentCategory categorie, NotePreselection note}) preselectionCategorie(
   AiRecommendation? ai, {
   required bool estVideo,
-  required bool modOuvert,
 }) {
   ({ContentCategory categorie, NotePreselection note}) de(
     ContentCategory c, [
     NotePreselection note = NotePreselection.aucune,
-  ]) {
-    if (c == ContentCategory.mods && !modOuvert) {
-      return (
-        categorie: ContentCategory.guides,
-        note: NotePreselection.modPlusTard,
-      );
-    }
-    return (categorie: c, note: note);
-  }
+  ]) => (categorie: c, note: note);
 
   // 12/12/2026 (demande du propriétaire) : page web dont le TITRE parle d'un
   // mod (indice posé par les règles de Sentinelle) → MoD, sinon Links.
@@ -78,7 +65,7 @@ enum NotePreselection {
 /// (`category_v` 3 et plus) ou l'indice (`category_v` 2) ; valeur brute si
 /// elle est inconnue.
 String libelleCategorieSuggeree(AiRecommendation ai) {
-  ContentCategory? c = categorieChoisie(ai.suggestedCategory, modOuvert: true);
+  ContentCategory? c = categorieChoisie(ai.suggestedCategory);
   if (c == ContentCategory.guides) {
     final int version = ai.categoryVersion ?? 0;
     final String? famille = version >= 3
@@ -89,16 +76,13 @@ String libelleCategorieSuggeree(AiRecommendation ai) {
   return c?.label ?? (ai.suggestedCategory ?? '');
 }
 
-/// Catégorie d'une valeur choisie (colonne « Catégorie », lot) : `mods`
-/// devient `guides` tant que MoD est fermé ; null si la valeur est inconnue.
-ContentCategory? categorieChoisie(String? valeur, {required bool modOuvert}) {
-  final ContentCategory? c = switch (valeur?.trim().toLowerCase()) {
-    'video' => ContentCategory.video,
-    'guides' || 'guide' => ContentCategory.guides,
-    'mods' || 'mod' => ContentCategory.mods,
-    'links' || 'link' => ContentCategory.links,
-    _ => null,
-  };
-  if (c == ContentCategory.mods && !modOuvert) return ContentCategory.guides;
-  return c;
-}
+/// Catégorie d'une valeur choisie (colonne « Catégorie », lot) ; null si la
+/// valeur est inconnue.
+ContentCategory? categorieChoisie(String? valeur) =>
+    switch (valeur?.trim().toLowerCase()) {
+      'video' => ContentCategory.video,
+      'guides' || 'guide' => ContentCategory.guides,
+      'mods' || 'mod' => ContentCategory.mods,
+      'links' || 'link' => ContentCategory.links,
+      _ => null,
+    };

@@ -38,17 +38,12 @@ AiRecommendation _avis(
     'patch_mod_hint': <String, dynamic>{'term': 'terme', 'family': famille},
 });
 
-/// Présélection d'une vidéo, MoD ouvert ou fermé.
+/// Présélection d'une vidéo (ou d'une page web).
 (ContentCategory, NotePreselection) _pre(
   AiRecommendation? ai, {
-  bool modOuvert = true,
   bool estVideo = true,
 }) {
-  final r = preselectionCategorie(
-    ai,
-    estVideo: estVideo,
-    modOuvert: modOuvert,
-  );
+  final r = preselectionCategorie(ai, estVideo: estVideo);
   return (r.categorie, r.note);
 }
 
@@ -136,7 +131,7 @@ void main() {
 
   group('Présélection unique', () {
     test('page web → Links ; → MoD si son titre parle d\'un mod '
-        '(patch_mod_hint, 12/12/2026), Patch « MoD plus tard » si fermé', () {
+        '(patch_mod_hint, 12/12/2026)', () {
       for (final AiRecommendation? ai in <AiRecommendation?>[
         null,
         _avis('links', v: 3),
@@ -152,10 +147,6 @@ void main() {
       expect(_pre(mod, estVideo: false), (
         ContentCategory.mods,
         NotePreselection.aucune,
-      ));
-      expect(_pre(mod, estVideo: false, modOuvert: false), (
-        ContentCategory.guides,
-        NotePreselection.modPlusTard,
       ));
     });
 
@@ -214,38 +205,28 @@ void main() {
       ));
     });
 
-    test('MoD fermé : toute présélection MoD devient Patch « MoD plus '
-        'tard » ; le reste ne change pas', () {
+    test('P10 C14 : MoD toujours ouvert — une présélection MoD reste MoD, '
+        'sans note ; deux notes seulement', () {
       for (final AiRecommendation ai in <AiRecommendation>[
         _avis('guides', v: 3, fine: 'mod'),
         _avis('guides', v: 2, famille: 'mod'),
         _avis('mods', v: 3),
       ]) {
-        expect(_pre(ai, modOuvert: false), (
-          ContentCategory.guides,
-          NotePreselection.modPlusTard,
-        ));
+        expect(_pre(ai), (ContentCategory.mods, NotePreselection.aucune));
       }
-      expect(_pre(_avis('guides', v: 3, fine: 'patch'), modOuvert: false), (
-        ContentCategory.guides,
+      expect(NotePreselection.values, [
         NotePreselection.aucune,
-      ));
-      expect(_pre(_avis('guides', v: 3), modOuvert: false), (
-        ContentCategory.guides,
         NotePreselection.aVerifier,
-      ));
-      expect(NotePreselection.modPlusTard.texte, 'MoD plus tard');
+      ]);
       expect(NotePreselection.aVerifier.texte, 'à vérifier');
     });
 
-    test('choix de l\'admin : mods → guides si fermé ; valeur inconnue → '
-        'null', () {
-      expect(categorieChoisie('mods', modOuvert: true), ContentCategory.mods);
-      expect(categorieChoisie('mods', modOuvert: false), ContentCategory.guides);
-      expect(categorieChoisie(' Guides ', modOuvert: false), ContentCategory.guides);
-      expect(categorieChoisie('links', modOuvert: false), ContentCategory.links);
-      expect(categorieChoisie('tutos', modOuvert: true), isNull);
-      expect(categorieChoisie(null, modOuvert: true), isNull);
+    test('choix de l\'admin : mods → MoD ; valeur inconnue → null', () {
+      expect(categorieChoisie('mods'), ContentCategory.mods);
+      expect(categorieChoisie(' Guides '), ContentCategory.guides);
+      expect(categorieChoisie('links'), ContentCategory.links);
+      expect(categorieChoisie('tutos'), isNull);
+      expect(categorieChoisie(null), isNull);
     });
   });
 
@@ -355,42 +336,36 @@ void main() {
       expect(du('c-mod').category, ContentCategory.mods);
     });
 
-    test('garde du contrôleur : MoD fermé, un ajout ou un passage en MoD '
-        'part en Patch ; un contenu déjà MoD le reste ; ouvert, MoD '
-        'part', () async {
+    test('P10 C14 : MoD toujours ouvert — un ajout en MoD reste MoD, un '
+        'Patch passe en MoD', () async {
       final StoreController store = StoreController(
         _store(contents: _contenus),
       );
-      Content du(String id) => store.contents.firstWhere((c) => c.id == id);
+      Content parUrl(String url) =>
+          store.contents.firstWhere((c) => c.url == url);
+      // Patch d'abord, et contenus cherchés par adresse : l'id provisoire
+      // vient de l'horloge (ms), deux ajouts de suite peuvent avoir le même.
+      const String patch = 'https://exemple.invalid/patch';
+      await store.addContent(
+        gameId: 'g1',
+        category: ContentCategory.guides,
+        url: patch,
+      );
+      expect(parUrl(patch).category, ContentCategory.guides);
+      await store.updateContent(
+        parUrl(patch),
+        titleAdmin: 'Titre',
+        url: patch,
+        category: ContentCategory.mods,
+      );
+      expect(parUrl(patch).category, ContentCategory.mods);
+      const String mod = 'https://exemple.invalid/mod';
       await store.addContent(
         gameId: 'g1',
         category: ContentCategory.mods,
-        url: 'https://exemple.invalid/c',
+        url: mod,
       );
-      expect(store.contents.last.category, ContentCategory.guides);
-      await store.updateContent(
-        du('c-mod'),
-        titleAdmin: 'Titre',
-        url: du('c-mod').url,
-        category: ContentCategory.mods,
-      );
-      expect(du('c-mod').category, ContentCategory.mods);
-      final String patchId = store.contents.last.id;
-      await store.updateContent(
-        du(patchId),
-        titleAdmin: 'Titre',
-        url: du(patchId).url,
-        category: ContentCategory.mods,
-      );
-      expect(du(patchId).category, ContentCategory.guides);
-      store.setCategorieModOuverte(true);
-      await store.updateContent(
-        du(patchId),
-        titleAdmin: 'Titre',
-        url: du(patchId).url,
-        category: ContentCategory.mods,
-      );
-      expect(du(patchId).category, ContentCategory.mods);
+      expect(parUrl(mod).category, ContentCategory.mods);
     });
 
     test('dates d\'un contenu de catégorie inconnue refusées aussi', () async {
@@ -496,24 +471,12 @@ void main() {
     });
   });
 
-  group('Interrupteur « Catégorie MoD ouverte »', () {
-    test('éteint par défaut ; allumé = « true » ; éteint = clé retirée', () {
-      final StoreController store = StoreController(_store());
-      expect(store.categorieModOuverte, isFalse);
-      store.setCategorieModOuverte(true);
-      expect(browserLocalStorage['mgt_admin_categorie_mod_ouverte'], 'true');
-      expect(StoreController(_store()).categorieModOuverte, isTrue);
-      store.setCategorieModOuverte(false);
-      expect(
-        browserLocalStorage.containsKey('mgt_admin_categorie_mod_ouverte'),
-        isFalse,
-      );
-      browserLocalStorage['mgt_admin_categorie_mod_ouverte'] = 'oui';
-      expect(store.categorieModOuverte, isFalse);
-    });
-
-    testWidgets('dialogue de contenu : MoD proposé seulement si ouvert, ou '
-        'pour un contenu déjà MoD', (WidgetTester tester) async {
+  group('P10 C14 : MoD toujours ouvert (plus d\'interrupteur)', () {
+    testWidgets('dialogue de contenu : les quatre catégories, MoD compris, '
+        'même si l\'ancienne clé du navigateur est éteinte',
+        (WidgetTester tester) async {
+      // Ancienne clé de L0c : plus lue.
+      browserLocalStorage.remove('mgt_admin_categorie_mod_ouverte');
       tester.view.physicalSize = const Size(1600, 2400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -540,16 +503,6 @@ void main() {
         return vus;
       }
 
-      expect(await categoriesDu(null), <String>['Guide', 'Patch', 'Links']);
-      final Content mod = Content.fromJson(<String, dynamic>{
-        'id': 'c-mod',
-        'gameId': 'g1',
-        'category': 'mods',
-        'url': 'https://exemple.invalid/b',
-        'publishedAt': '2026-10-01T00:00:00.000Z',
-      });
-      expect(await categoriesDu(mod), contains('MoD'));
-      store.setCategorieModOuverte(true);
       expect(await categoriesDu(null), <String>[
         'Guide',
         'Patch',

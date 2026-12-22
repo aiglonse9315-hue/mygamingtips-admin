@@ -213,29 +213,6 @@ class Store {
     browserLocalStorage.remove('$_kCursorPrefix$name');
   }
 
-  // ---------- Catégories (P10 L0c) ----------
-
-  /// Interrupteur « Catégorie MoD ouverte » : propre à ce navigateur, éteint
-  /// par défaut (seule la valeur 'true' l'allume ; allumé en B4b par le
-  /// propriétaire, conception P10 §5 bis.5).
-  static const String _kModOuvert = 'mgt_admin_categorie_mod_ouverte';
-
-  bool get categorieModOuverte {
-    try {
-      return browserLocalStorage[_kModOuvert] == 'true';
-    } catch (_) {
-      return false;
-    }
-  }
-
-  set categorieModOuverte(bool ouvert) {
-    if (ouvert) {
-      browserLocalStorage[_kModOuvert] = 'true';
-    } else {
-      browserLocalStorage.remove(_kModOuvert);
-    }
-  }
-
   // ---------- Modifications en attente du menu Sentinelle (12/12/2026) ----------
   static const String _kSaisiesSentinelle = 'mgt_admin_saisies_sentinelle';
 

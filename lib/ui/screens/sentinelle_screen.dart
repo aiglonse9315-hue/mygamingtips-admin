@@ -466,11 +466,7 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
     for (final s in items) {
       final g = _editedGames[s.id];
       if (g != null && g.trim().isNotEmpty) gameOverrides[s.id] = g;
-      categoryOverrides[s.id] = _smartCategoryFor(
-        s,
-        _editedCategories[s.id],
-        modOuvert: store.categorieModOuverte,
-      );
+      categoryOverrides[s.id] = _smartCategoryFor(s, _editedCategories[s.id]);
       final t = _editedTitles[s.id];
       if (t != null && t.trim().isNotEmpty) titleOverrides[s.id] = t;
       if (_isAliasCandidateChecked(s)) aliasCandidateCheckedIds.add(s.id);
@@ -1210,7 +1206,6 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                                       s.id: _smartCategoryFor(
                                         s,
                                         _gtcEditedCategories[s.id],
-                                        modOuvert: _modOuvert(context),
                                       ),
                                   },
                                   titleOverrides: Map.of(_gtcEditedTitles),
@@ -1298,7 +1293,6 @@ class _SentinelleScreenState extends State<SentinelleScreen> {
                                   s.id: _smartCategoryFor(
                                     s,
                                     _gtcEditedCategories[s.id],
-                                    modOuvert: _modOuvert(context),
                                   ),
                               },
                               titleOverrides: Map.of(_gtcEditedTitles),
@@ -1915,15 +1909,13 @@ class _TrustedTableState extends State<_TrustedTable> {
   /// remontée via [widget.onCategoryChanged] puis utilisée à la validation
   /// ([StoreController.acceptOneClick], paramètre `categoryOverride`).
   Widget _buildCategorySelector(BuildContext context, Suggestion s) {
-    final bool modOuvert = _modOuvert(context);
-    final options = _categoryOptions(modOuvert);
+    final options = _categoryOptions;
     final edited = widget.editedCategories[s.id];
-    final current = _smartCategoryFor(s, edited, modOuvert: modOuvert);
-    // Note de la présélection (« à vérifier », « MoD plus tard ») tant que
-    // l'admin n'a rien choisi.
-    final String note = options.contains(edited)
-        ? ''
-        : _preselection(s, modOuvert).note.texte;
+    final current = _smartCategoryFor(s, edited);
+    // Note de la présélection (« à vérifier ») tant que l'admin n'a rien
+    // choisi.
+    final String note =
+        options.contains(edited) ? '' : _preselection(s).note.texte;
     final muted = Theme.of(context).textTheme.bodySmall?.color;
 
     return Tooltip(
@@ -2184,7 +2176,6 @@ class _TrustedTableState extends State<_TrustedTable> {
                       categoryOverride: _smartCategoryFor(
                         s,
                         widget.editedCategories[s.id],
-                        modOuvert: _modOuvert(context),
                       ),
                       titleOverride: titleController.text,
                       // D3.4 — l'alias candidat n'est créé QUE si la case
@@ -3063,39 +3054,24 @@ Widget _titleCell(BuildContext context, Suggestion s) {
 /// exactement celle qui sera insérée, même sans modification manuelle.
 ///
 /// P10 L0c : la présélection est celle de [preselectionCategorie] (une seule
-/// fonction pour les tableaux, le dialogue de revue et le contrôleur) ; MoD
-/// n'est proposé que si l'interrupteur « Catégorie MoD ouverte » est allumé
-/// ([modOuvert]) — sinon un choix MoD gardé est ignoré.
-String _smartCategoryFor(
-  Suggestion s,
-  String? editedCategory, {
-  required bool modOuvert,
-}) {
-  if (_categoryOptions(modOuvert).contains(editedCategory)) {
-    return editedCategory!;
-  }
-  return _preselection(s, modOuvert).categorie.name;
+/// fonction pour les tableaux, le dialogue de revue et le contrôleur).
+String _smartCategoryFor(Suggestion s, String? editedCategory) {
+  if (_categoryOptions.contains(editedCategory)) return editedCategory!;
+  return _preselection(s).categorie.name;
 }
 
 /// Présélection de la ligne [s] (P10 L0c).
 ({ContentCategory categorie, NotePreselection note}) _preselection(
   Suggestion s,
-  bool modOuvert,
 ) => preselectionCategorie(
   s.aiRecommendation,
   estVideo: StoreController.isVideoPlatformUrl(s.url),
-  modOuvert: modOuvert,
 );
 
-/// Valeurs proposées par les colonnes « Catégorie » (MoD si ouvert).
-List<String> _categoryOptions(bool modOuvert) => <String>[
-  for (final ContentCategory c in ContentCategory.values)
-    if (modOuvert || c != ContentCategory.mods) c.name,
+/// Valeurs proposées par les colonnes « Catégorie » (P10 C14 : MoD toujours).
+final List<String> _categoryOptions = [
+  for (final ContentCategory c in ContentCategory.values) c.name,
 ];
-
-/// Interrupteur « Catégorie MoD ouverte » du contrôleur.
-bool _modOuvert(BuildContext context) =>
-    context.read<StoreController>().categorieModOuverte;
 
 /// Libellé affiché d'une catégorie (valeur stockée → écran), celui de
 /// [ContentCategory] (D10 : « Guide », « Patch », « MoD », « Links »).
@@ -3321,15 +3297,13 @@ class _GamesToCreateTableState extends State<_GamesToCreateTable> {
   /// section « 99% sûr » : la catégorie affichée est exactement celle qui
   /// sera insérée à la validation.
   Widget _buildCategorySelector(BuildContext context, Suggestion s) {
-    final bool modOuvert = _modOuvert(context);
-    final options = _categoryOptions(modOuvert);
+    final options = _categoryOptions;
     final edited = widget.editedCategories[s.id];
-    final current = _smartCategoryFor(s, edited, modOuvert: modOuvert);
-    // Note de la présélection (« à vérifier », « MoD plus tard ») tant que
-    // l'admin n'a rien choisi.
-    final String note = options.contains(edited)
-        ? ''
-        : _preselection(s, modOuvert).note.texte;
+    final current = _smartCategoryFor(s, edited);
+    // Note de la présélection (« à vérifier ») tant que l'admin n'a rien
+    // choisi.
+    final String note =
+        options.contains(edited) ? '' : _preselection(s).note.texte;
     final muted = Theme.of(context).textTheme.bodySmall?.color;
 
     return Tooltip(
@@ -3529,7 +3503,6 @@ class _GamesToCreateTableState extends State<_GamesToCreateTable> {
                       categoryOverride: _smartCategoryFor(
                         s,
                         widget.editedCategories[s.id],
-                        modOuvert: _modOuvert(context),
                       ),
                       titleOverride: titleController.text,
                       // 18/10 — langue effective (choix, sinon proposition).

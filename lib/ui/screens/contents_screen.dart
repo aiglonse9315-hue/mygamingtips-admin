@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart' as ul;
 
-import '../../core/auth/auth_controller.dart';
 import '../../core/i18n/app_languages.dart';
 import '../../core/i18n/language_chip.dart';
 import '../../core/theme/colors.dart';
@@ -78,7 +77,6 @@ class _ContentsScreenState extends State<ContentsScreen> {
   @override
   Widget build(BuildContext context) {
     final StoreController store = context.watch<StoreController>();
-    final bool isOwner = context.watch<AuthController>().isOwner;
 
     List<Content> list = store.contents.where((c) => c.validated).toList();
     if (widget.vises.isNotEmpty) {
@@ -150,23 +148,6 @@ class _ContentsScreenState extends State<ContentsScreen> {
               ),
             ],
           ),
-          // P10 L0c : interrupteur « Catégorie MoD ouverte » (compte
-          // principal ; propre à ce navigateur ; éteint par défaut, allumé
-          // en B4b quand le serveur accepte `mods`).
-          if (isOwner)
-            SwitchListTile(
-              key: const ValueKey<String>('categorie_mod_ouverte'),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Catégorie MoD ouverte'),
-              subtitle: const Text(
-                'Éteint : MoD n\'est pas proposé à l\'écriture, un MoD '
-                'proposé est enregistré en Patch (« MoD plus tard »). À '
-                'allumer seulement quand le serveur accepte MoD (B4b), dans '
-                'chaque navigateur.',
-              ),
-              value: store.categorieModOuverte,
-              onChanged: store.setCategorieModOuverte,
-            ),
           if (widget.vises.isNotEmpty)
             _BandeauVises(
               demandes: widget.vises.length,
@@ -861,17 +842,6 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
     super.dispose();
   }
 
-  /// P10 L0c : catégories des listes d'écriture — MoD seulement si
-  /// l'interrupteur « Catégorie MoD ouverte » est allumé, ou si c'est déjà la
-  /// catégorie du contenu modifié.
-  List<ContentCategory> _categoriesProposees(StoreController store) => [
-    for (final ContentCategory c in ContentCategory.values)
-      if (c != ContentCategory.mods ||
-          store.categorieModOuverte ||
-          widget.content?.category == ContentCategory.mods)
-        c,
-  ];
-
   /// Langue de la vidéo (12 langues + « Aucune » = null) : ajout et
   /// modification.
   Widget _langueField() => DropdownButtonFormField<String>(
@@ -983,7 +953,7 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
               DropdownButtonFormField<ContentCategory>(
                 initialValue: _category,
                 decoration: const InputDecoration(labelText: 'Catégorie'),
-                items: _categoriesProposees(store)
+                items: ContentCategory.values
                     .map((c) => DropdownMenuItem(
                           value: c,
                           child: Row(children: [
@@ -1096,7 +1066,7 @@ class _ContentEditDialogState extends State<ContentEditDialog> {
               DropdownButtonFormField<ContentCategory>(
                 initialValue: _category,
                 decoration: const InputDecoration(labelText: 'Catégorie *'),
-                items: _categoriesProposees(store)
+                items: ContentCategory.values
                     .map((c) => DropdownMenuItem(
                           value: c,
                           child: Row(children: [

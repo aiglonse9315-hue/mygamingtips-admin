@@ -62,12 +62,9 @@ class _SuggestionReviewDialogState extends State<SuggestionReviewDialog> {
   String? _gameId;
   ContentCategory _category = ContentCategory.video;
 
-  /// P10 L0c : note de la présélection (« à vérifier », « MoD plus tard »),
-  /// vide dès que l'admin choisit une catégorie.
+  /// P10 L0c : note de la présélection (« à vérifier »), vide dès que
+  /// l'admin choisit une catégorie.
   String _noteCategorie = '';
-
-  /// Interrupteur « Catégorie MoD ouverte » lu à l'ouverture du dialogue.
-  bool _modOuvert = false;
   late final TextEditingController _title;
   late final TextEditingController _image;
 
@@ -108,11 +105,9 @@ class _SuggestionReviewDialogState extends State<SuggestionReviewDialog> {
 
     // Auto-remplissage de la catégorie : présélection unique (P10 L0c,
     // [preselectionCategorie]), la même que les tableaux de Sentinelle.
-    _modOuvert = context.read<StoreController>().categorieModOuverte;
     final preselection = preselectionCategorie(
       ai,
       estVideo: StoreController.isVideoPlatformUrl(widget.suggestion.url),
-      modOuvert: _modOuvert,
     );
     _category = preselection.categorie;
     _noteCategorie = preselection.note.texte;
@@ -336,7 +331,6 @@ class _SuggestionReviewDialogState extends State<SuggestionReviewDialog> {
                     : 'Présélection : $_noteCategorie',
               ),
               items: ContentCategory.values
-                  .where((c) => _modOuvert || c != ContentCategory.mods)
                   .map((c) => DropdownMenuItem(
                         value: c,
                         child: Row(children: [
